@@ -101,7 +101,7 @@ async def relay(
     if response.is_redirect:
         raise Error("Provider redirect refused", 502)
     outgoing = headers(response)
-    binary = request.url.path.endswith("/content")
+    binary = request.scope["route"].path.endswith("/content")
     events = (
         Events()
         if "text/event-stream" in outgoing.get("content-type", "").lower() and not binary

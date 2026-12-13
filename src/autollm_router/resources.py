@@ -52,7 +52,7 @@ async def resource(
     params = request.path_params
     if any(not re.fullmatch(r"[a-zA-Z0-9_-]{1,512}", i) for i in params.values()):
         raise Error("Invalid resource identifier")
-    path = request.url.path.removeprefix("/v1/")
+    path = request.scope["route"].path.removeprefix("/v1/").format(**params)
     operation = path.split("/")[0]
     owner = None
     cid = params.get("container_id")
@@ -81,6 +81,8 @@ async def resource(
             body = upload(request)
         elif operation == "containers":
             payload = await read_json(request)
+            if not cid:
+                request.state.memory_limit = payload.get("memory_limit")
             references = affinity.constraints(payload)
             if owner and references and references.provider != owner.provider:
                 raise Error("Conflicting upload and container owners")
@@ -117,7 +119,7 @@ def observe_resource(request: Request, data: dict, affinity: Affinity, trace: Tr
         affinity.add("file", data.get("id"), owner)
     elif trace.endpoint == "response_resource":
         affinity.observe(data, provider, trace)
-    elif cid and (fid or request.url.path.endswith("/files")):
+    elif cid and (fid or request.scope["route"].path.endswith("/files")):
         files = data.get("data", [data])
         if isinstance(files, list):
             for record in files:
@@ -128,5 +130,8 @@ def observe_resource(request: Request, data: dict, affinity: Affinity, trace: Tr
     else:
         affinity.add("container", data.get("id"), owner)
         trace.container(
-            provider, data.get("id"), data.get("memory_limit"), created=request.method == "POST"
+            provider,
+            data.get("id"),
+            data.get("memory_limit", getattr(request.state, "memory_limit", None)),
+            created=request.method == "POST",
         )

@@ -137,6 +137,8 @@ async def decide(
                 body = await read_limited(response, 1 << 20)
                 if not response.is_success:
                     usage = error_usage(body)
+                    if response.is_client_error and response.status_code not in (408, 429):
+                        raise Error("Decision provider rejected the request", response.status_code)
                     return None, "decision_http_error"
                 result = json.loads(body)
             finally:
@@ -145,6 +147,8 @@ async def decide(
             usage = result.get("usage")
             answers = result.get("answers")
             if isinstance(answers, list):
+                if any(isinstance(a, dict) and a.get("type") == "refusal" for a in answers):
+                    raise Error("Decision provider refused this request", 400)
                 matches = [a for a in answers if isinstance(a, dict) and a.get("name") == "route"]
                 if (
                     len(matches) == 1
@@ -157,7 +161,11 @@ async def decide(
         return None, "invalid_decision"
     except (TimeoutError, httpx.TimeoutException):
         return None, "decision_timeout"
-    except (httpx.HTTPError, ValueError, RecursionError, Error):
+    except Error as exc:
+        if exc.status < 500:
+            raise
+        return None, "decision_error"
+    except (httpx.HTTPError, ValueError, RecursionError):
         return None, "decision_error"
     finally:
         trace.decision_time = monotonic() - started

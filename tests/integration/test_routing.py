@@ -351,3 +351,17 @@ async def test_decoded_json_keeps_useful_headers_and_matches_its_length(service)
     assert result.headers["x-ratelimit-remaining-requests"] == "42"
     assert result.headers["content-length"] == str(len(raw))
     assert "content-encoding" not in result.headers and "etag" not in result.headers
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 200])
+async def test_decision_rejection_does_not_generate(service, status):
+    calls = []
+
+    def handle(request):
+        calls.append(request.url.path)
+        return httpx.Response(status, json={"answers": [{"name": "route", "type": "refusal"}]})
+
+    async with service(handle) as client:
+        result = await client.post("/v1/responses", json=REQUEST)
+    assert calls == ["/edge/decisions"]
+    assert result.status_code == (400 if status == 200 else status)
