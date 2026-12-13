@@ -111,23 +111,11 @@ fallback: [first]
 ```
 
 Use [autollm.example.yaml](autollm.example.yaml) for three OpenAI candidates.
-For a mix of a local Chat server and a hosted provider, use the following
-pattern or [the LibreChat example](integrations/librechat/autollm.mixed.yaml).
-
-```yaml
-providers:
-  hosted: {base_url: https://api.openai.com/v1, api_key_env: OPENAI_API_KEY}
-  private: {base_url: http://vllm:8000/v1}
-decision_model: {provider: hosted, model: gpt-6-luna}
-models:
-  local:
-    provider: private
-    model: my-local-model
-    description: Use for short text tasks on the private server.
-  general: {provider: hosted, model: gpt-6.2-sol, reasoning_effort: medium}
-  deep: {provider: hosted, model: gpt-6.2-sol, reasoning_effort: high}
-fallback: [general, local]
-```
+For OpenAI and a local Chat server, copy
+[autollm.mixed.yaml](integrations/librechat/autollm.mixed.yaml) to
+`autollm.yaml` and set the local URL and model ID. The `text` candidate
+shows how to add an optional description. To offer two efforts for the same
+model, give each configuration its own name and a single fixed effort.
 
 Provider names identify accounts. Include the API path in each base URL.
 Omit `api_key_env` for an unauthenticated provider. Every configured key
@@ -204,7 +192,7 @@ zero rate excludes local hardware costs.
 runs at the provider. The client explicitly requests the tool through Responses.
 The proxy never executes code or adds tools. Uploads without a model use the
 first compatible fallback provider or the sole capable provider. In the mixed
-example, `general` places uploads on the hosted account. Referenced files constrain
+example, `remote` places uploads on the hosted account. Referenced files constrain
 future operations to their owner.
 
 The following shell example uses `jq`, the exported service key and the
@@ -254,7 +242,7 @@ Follow the [versioned integration guide](integrations/librechat/README.md) for
 Docker networking, Chat and Responses presets, attachments, RAG and the native
 tool workflow. Use the EPTM-specific Python preset only with a build that
 implements it. The standard LibreChat code environment is separate. If you
-change `model_name`, update both preset models and the custom endpoint's model list.
+change `model_name`, set the LibreChat example's `&model` value to match.
 Verify client quota enforcement and real-model billing independently before
 production use.
 

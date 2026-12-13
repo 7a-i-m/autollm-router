@@ -3,11 +3,11 @@
 
 # LibreChat with AutoLLM
 
-Use [librechat.yaml](librechat.yaml) for the Responses and Chat Completions presets.
-Both call the same virtual model. Responses is the default and gives the broadest
-tool support. For **native OpenAI Code Interpreter** on the tested EPTM build, use
-[librechat.eptm.yaml](librechat.eptm.yaml) instead. It adds an opt-in **AutoLLM Python**
-preset. Selecting it can start billable OpenAI containers.
+[librechat.yaml](librechat.yaml) offers Responses by default and Chat Completions
+as a second preset. Both use the same virtual model. For **native OpenAI Code
+Interpreter** on the tested EPTM build, uncomment the five lines from
+`- name: autollm-python` through `code_execution: true` in your copy of the file.
+Selecting **AutoLLM Python** can start billable OpenAI containers.
 
 The tested build was `eptm/librechat:v0.8.8-v2` (image ID prefix `29890738de90`,
 config version `1.3.17`). Its custom OpenAI client maps `preset.code_execution: true`
@@ -34,7 +34,7 @@ internal network. Use TLS when crossing a trust boundary.
    docker compose -f compose.yaml -f integrations/librechat/compose.router.yaml up -d --build
    ```
 
-2. In the LibreChat checkout, copy your chosen YAML to `librechat.yaml` and merge
+2. Copy [librechat.yaml](librechat.yaml) into the LibreChat checkout and merge
    [docker-compose.override.yaml](docker-compose.override.yaml) into the override.
    Add the same service token to LibreChat's `.env` using [.env.example](.env.example).
    Include `custom,agents` if you restrict `ENDPOINTS`. Restart the API.
@@ -51,9 +51,10 @@ internal network. Use TLS when crossing a trust boundary.
 
 The [model specs](https://www.librechat.ai/docs/configuration/librechat_yaml/object_structure/model_specs)
 are enforced for this example. Merge existing specs if you also expose manual models.
-Change `models.default` and every `preset.model` together if you change `model_name`.
-Choose a `maxContextTokens` budget that fits your candidates. The examples set 32,000
-and keep generic LibreChat sampling defaults off the wire with `dropParams`.
+If you change `model_name`, replace `auto` in `default: [&model auto]` once.
+All presets inherit the model and the 32,000-token context budget from
+`&responses`. Set `maxContextTokens` there to fit your candidates.
+`dropParams` keeps generic LibreChat sampling defaults off the wire.
 The file policy allows small images, text, CSV and PDF. Images go to vision-capable
 models. Prefer Responses for native PDF attachments. For **File Search**, configure
 LibreChat's RAG API and permissions, attach a small text file, then ask the model to
@@ -81,7 +82,7 @@ models:
 fallback: [hosted]
 ```
 
-1. With the EPTM YAML active, select **AutoLLM Python** in a new conversation.
+1. With the EPTM preset enabled, select **AutoLLM Python** in a new conversation.
    Create a tiny file and attach it using the paperclip.
 
    ```sh
@@ -126,18 +127,15 @@ returned 404 within LibreChat. It did not interrupt generation. The live test
 used a temporary network, a private database and a simulated LibreChat text
 extraction service. Only the proxy had upstream credentials.
 
-For a repeatable **offline** check of schema parsing and actual LibreChat client
-serialization, run the following from this directory with the image already
-available. [verify.cjs](verify.cjs) intercepts the HTTP client in memory and
-checks the selected API, authorization, virtual model and tools. It exercises
-neither the browser nor provider execution.
+For an **offline** check, run the command below from this directory with the
+image already available. [verify.cjs](verify.cjs) checks the schema and
+intercepts requests in memory to verify the API, authorization, model and tools.
+Run it again with the optional preset uncommented to check Python too.
 
 ```sh
-for file in librechat.yaml librechat.eptm.yaml; do
-  docker run --rm -i --network none --entrypoint node \
-    -v "$PWD/$file:/app/librechat.yaml:ro" -e AUTOLLM_API_KEY=synthetic \
-    eptm/librechat:v0.8.8-v2 - < verify.cjs
-done
+docker run --rm -i --network none --entrypoint node \
+  -v "$PWD/librechat.yaml:/app/librechat.yaml:ro" -e AUTOLLM_API_KEY=synthetic \
+  eptm/librechat:v0.8.8-v2 - < verify.cjs
 ```
 
 ## Billing, isolation and production checks

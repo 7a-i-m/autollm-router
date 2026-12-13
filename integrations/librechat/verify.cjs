@@ -11,11 +11,15 @@ const { initializeModel, Providers } = require('@librechat/agents');
 
 const appConfig = configSchema.parse(load(readFileSync('/app/librechat.yaml', 'utf8')));
 const specs = appConfig.modelSpecs.list;
+const models = appConfig.endpoints.custom[0].models.default;
 
-async function check(spec, responses) {
-  const { endpoint, model, useResponsesApi, maxContextTokens, code_execution } = spec.preset;
+async function check(spec) {
+  const { endpoint, model, useResponsesApi, code_execution } = spec.preset;
+  const responses = spec.name !== 'autollm-chat';
+  const native = spec.name === 'autollm-python';
   assert.equal(useResponsesApi, responses);
-  assert.equal(maxContextTokens, 32000);
+  assert.deepEqual(models, [model]);
+  assert.ok(spec.preset.maxContextTokens > 0);
   const { llmConfig, configOptions, tools } = await initializeCustom({
     endpoint,
     model_parameters: { model, useResponsesApi, code_execution, temperature: 0.5 },
@@ -23,7 +27,6 @@ async function check(spec, responses) {
     db: {},
   });
 
-  const native = spec.name === 'autollm-python';
   if (native) {
     assert.equal(code_execution, true);
     assert.deepEqual(tools, [{ type: 'code_interpreter', container: { type: 'auto' } }]);
@@ -35,7 +38,7 @@ async function check(spec, responses) {
     assert.equal(String(url), 'http://autollm-router:8000/v1/' + path);
     assert.equal(new Headers(init.headers).get('authorization'), 'Bearer synthetic');
     const body = JSON.parse(init.body);
-    assert.equal(body.model, 'auto');
+    assert.equal(body.model, model);
     assert.ok(responses ? body.input : body.messages);
     assert.equal(body.temperature, undefined);
     assert.equal(body.tools.length, 1);
@@ -74,12 +77,11 @@ async function check(spec, responses) {
 }
 
 async function main() {
-  assert.deepEqual(appConfig.endpoints.custom[0].models.default, ['auto']);
+  const names = specs.map(spec => spec.name);
+  assert.ok(names.includes('autollm-responses') && names.includes('autollm-chat'));
   assert.ok(appConfig.fileConfig.endpoints.AutoLLM.supportedMimeTypes.includes('^image/(png|jpeg|webp)$'));
   assert.ok(appConfig.endpoints.agents.capabilities.includes('tools'));
-  await check(specs[0], true);
-  await check(specs[1], false);
-  if (specs.length === 3) await check(specs[2], true);
+  for (const spec of specs) await check(spec);
 }
 
 main().then(() => process.exit(0)).catch((err) => {

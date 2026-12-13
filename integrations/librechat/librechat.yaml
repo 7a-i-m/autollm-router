@@ -9,7 +9,7 @@ endpoints:
       apiKey: '${AUTOLLM_API_KEY}'
       baseURL: http://autollm-router:8000/v1
       models:
-        default: [auto]
+        default: [&model auto]
         fetch: false
       modelDisplayLabel: AutoLLM
       titleConvo: false
@@ -23,18 +23,22 @@ modelSpecs:
     - name: autollm-responses
       label: AutoLLM Responses
       default: true
-      preset:
+      preset: &responses
         endpoint: AutoLLM
-        model: auto
+        model: *model
         useResponsesApi: true
         maxContextTokens: 32000
     - name: autollm-chat
       label: AutoLLM Chat Completions
       preset:
-        endpoint: AutoLLM
-        model: auto
+        <<: *responses
         useResponsesApi: false
-        maxContextTokens: 32000
+    # EPTM v0.8.8-v2 only. Uncomment this preset to allow billable Python sessions.
+    # - name: autollm-python
+    #   label: AutoLLM Python
+    #   preset:
+    #     <<: *responses
+    #     code_execution: true
 fileConfig:
   endpoints:
     AutoLLM:
