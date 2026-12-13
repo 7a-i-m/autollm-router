@@ -16,11 +16,11 @@ and stored responses go back to the account that owns them.
 
 ## Quick start
 
-From the repository root, create any missing files.
+For a fresh setup, copy the example files from the repository root.
 
 ```sh
-test -f autollm.yaml || cp autollm.example.yaml autollm.yaml
-test -f .env || cp .env.example .env
+cp autollm.example.yaml autollm.yaml
+cp .env.example .env
 ```
 
 In `.env`, set `OPENAI_API_KEY` and a separate `AUTOLLM_API_KEY` generated with
