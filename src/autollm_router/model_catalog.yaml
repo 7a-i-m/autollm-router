@@ -4,7 +4,6 @@
 # The router matches each model under its normalized API base URL.
 # Context, input and output limits are in tokens.
 # https://developers.openai.com/api/docs/guides/deployment-checklist
-# https://developers.openai.com/api/docs/guides/ultrafast-mode
 # https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra
 # https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6-astra
 # https://developers.openai.com/api/docs/models/gpt-6-luna
@@ -49,9 +48,6 @@ destinations:
         efforts: &efforts_with_none [none, low, medium, high, xhigh, max]
         chat_function_efforts: [none]
         sampling_efforts: [none]
-        # List only tiers the provider rules out for this model. AutoLLM
-        # rejects these values in autollm.yaml at startup.
-        unsupported_tiers: [ultrafast]
         context: 1050000
         max_output: 128000
       gpt-6.1-terra:
@@ -62,7 +58,6 @@ destinations:
         # Terra requires Responses for tools even when reasoning is off.
         chat_function_efforts: []
         sampling_efforts: [none]
-        unsupported_tiers: [ultrafast]
         context: 1050000
         max_input: 922000
         max_output: 128000
@@ -73,7 +68,6 @@ destinations:
         efforts: &reasoning_efforts [low, medium, high, xhigh, max]
         chat_function_efforts: []
         sampling_efforts: []
-        unsupported_tiers: [flex]
         context: 1050000
         max_input: 922000
         max_output: 128000
@@ -90,7 +84,6 @@ destinations:
         efforts: *reasoning_efforts
         chat_function_efforts: []
         sampling_efforts: []
-        unsupported_tiers: [flex, ultrafast]
         context: 1050000
         max_input: 922000
         max_output: 128000

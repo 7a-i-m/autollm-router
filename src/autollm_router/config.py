@@ -143,6 +143,7 @@ class Model(DecisionModel):
 
     description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     reasoning_effort: Name | None = None
+    # Providers define their own tier names. Forward the configured value unchanged.
     service_tier: Name | None = None
 
 
@@ -189,18 +190,14 @@ def load_config(path: Path, catalog: Catalog) -> Config:
     for provider in config.providers.values():
         if provider.api_key_env and _secret(provider.api_key_env) == service_key:
             raise ValueError("Service and provider keys must be distinct")
-    # Effort and tier are fixed per candidate. Check known incompatibilities
-    # once, leaving unlisted models to their provider.
+    # Only check effort when the catalog lists values for this provider and model.
     for name, model in config.models.items():
+        if model.reasoning_effort is None:
+            continue
         url = config.providers[model.provider].base_url
         known = catalog.lookup(url, model.model)
-        if known is None:
-            continue
-        if known.efforts is not None and model.reasoning_effort is not None:
-            if model.reasoning_effort not in known.efforts:
-                raise ValueError(f"Unsupported reasoning effort for configuration {name}")
-        if model.service_tier in known.unsupported_tiers:
-            raise ValueError(f"Unsupported service tier for configuration {name}")
+        if known and known.efforts is not None and model.reasoning_effort not in known.efforts:
+            raise ValueError(f"Unsupported reasoning effort for configuration {name}")
     template = Path(__file__).with_name("router_prompt.txt").read_text(encoding="utf-8")
     if "{model_list}" not in template or "{custom_prompt}" not in template:
         raise ValueError("Invalid internal router prompt")

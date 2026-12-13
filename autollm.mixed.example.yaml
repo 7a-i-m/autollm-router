@@ -37,7 +37,7 @@ models:
     provider: hosted
     model: gpt-6-luna
     reasoning_effort: none  # Explicitly request no reasoning.
-    # service_tier: fast  # Optional. Check provider pricing before enabling.
+    # service_tier: fast  # Check model support and pricing before enabling.
     description: Multi-step analysis, code review, and detailed explanations.
 
   # The bundled catalog has no entry for my-local-model at http://vllm:8000/v1.

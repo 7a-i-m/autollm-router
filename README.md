@@ -3,9 +3,8 @@
 
 # <img src="docs/icon.svg" alt="" width="40" height="40" align="top"> AutoLLM Router
 
-Use `auto` for OpenAI-compatible Chat Completions and Responses. AutoLLM selects
-the model, reasoning effort and service tier, then relays the reply with the
-actual model ID.
+Use `auto` for OpenAI-compatible Chat Completions and Responses. AutoLLM chooses
+a model configuration for each request and relays the reply with the actual model ID.
 
 [Quick start](#quick-start) · [Design](docs/architecture.md) ·
 [Tests](docs/validation.md) · [Original spec](docs/AutoLLM-SPEC-v1.5.md)
@@ -99,10 +98,8 @@ fallback: [reasoned, quick]
 it to `null` to use the provider default. An effort of `none` explicitly turns
 reasoning off.
 
-Service tiers affect latency and price. The [catalog](src/autollm_router/model_catalog.yaml)
-lists known exceptions under `unsupported_tiers`. For example, Luna supports
-`fast` and `flex`. Configuring [`ultrafast`](https://developers.openai.com/api/docs/guides/ultrafast-mode)
-for Luna stops the router at startup.
+Set `service_tier` only if your provider supports it for that model. AutoLLM
+forwards the value unchanged. The provider may ignore or reject an unsupported tier.
 
 See the annotated [OpenAI](autollm.example.yaml) and
 [OpenAI + local Chat](autollm.mixed.example.yaml) examples. Each provider
@@ -164,7 +161,7 @@ in a separate `input` field. Routing instructions never enter the generation pro
 AutoLLM looks up each candidate by provider `base_url` and exact `model` ID in
 the [catalog](src/autollm_router/model_catalog.yaml). **The router still starts
 if the pair is missing.** That candidate qualifies only for plain text
-`/v1/chat/completions`. The provider checks token limits, effort and tier.
+`/v1/chat/completions`. The provider checks token limits and reasoning effort.
 
 For example, in the [mixed configuration](autollm.mixed.example.yaml), even
 a text-only `/v1/responses` request goes to `remote`. AutoLLM also excludes
@@ -189,7 +186,7 @@ and add the matching URL and model ID under `destinations`.
 
 Set `AUTOLLM_CATALOG` to the full replacement file's path. In Docker, mount it
 read-only at that path. If upgrading a custom catalog, remove `container_prices`
-from destinations and `generation` and `decision` pricing blocks from models.
+from destinations and `generation`, `decision` and `unsupported_tiers` from models.
 
 Verify [capabilities](https://developers.openai.com/api/docs/models) before deployment.
 Context checks budget one token per UTF-8 byte of visible text and tool schemas,

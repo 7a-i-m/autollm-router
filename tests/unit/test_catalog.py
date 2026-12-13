@@ -252,30 +252,6 @@ def test_packaged_catalog_and_example(monkeypatch, catalog, minimal):
         load_config(minimal, catalog)
 
 
-@pytest.mark.parametrize(
-    "model,allowed,blocked",
-    [
-        ("gpt-6-luna", "flex", "ultrafast"),
-        ("gpt-6.1-terra", "flex", "ultrafast"),
-        ("gpt-6.2-sol", "ultrafast", "flex"),
-        ("gpt-6.2-astra", "ultrafast", "flex"),
-        ("gpt-6.3-astra", "fast", "ultrafast"),
-    ],
-)
-def test_configured_service_tier_checked_at_startup(minimal, catalog, model, allowed, blocked):
-    data = yaml.safe_load(MINIMAL)
-    data["providers"]["local"]["base_url"] = "https://api.openai.com/v1"
-    candidate = data["models"]["first"]
-    candidate.update(model=model, service_tier=allowed)
-    minimal.write_text(yaml.safe_dump(data))
-    assert load_config(minimal, catalog).models["first"].service_tier == allowed
-
-    candidate["service_tier"] = blocked
-    minimal.write_text(yaml.safe_dump(data))
-    with pytest.raises(ValueError, match="Unsupported service tier for configuration first"):
-        load_config(minimal, catalog)
-
-
 def test_override_catalog(minimal, tmp_path):
     path = tmp_path / "catalog.yaml"
     path.write_text("""

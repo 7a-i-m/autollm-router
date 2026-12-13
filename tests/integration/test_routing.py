@@ -360,7 +360,8 @@ async def test_single_candidate_sets_tier_and_preserves_other_reasoning_fields(s
         requests.append(json.loads(request.content))
         return httpx.Response(200, json={"model": "gpt-6.2-sol", "service_tier": "default"})
 
-    settings = {"model": "gpt-6.2-sol", "service_tier": "ultrafast"}
+    # Only the provider decides whether this model accepts the requested tier.
+    settings = {"model": "gpt-6.2-sol", "service_tier": "flex"}
     models = {"normal": {"provider": "a", **settings, "description": "Poetry."}}
     reasoning = {"summary": "auto", "mode": "standard"}
     async with service(handle, models=models, fallback=["normal"]) as client:

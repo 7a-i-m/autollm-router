@@ -32,7 +32,6 @@ class Capabilities(Settings):
     chat_function_efforts: list[Name] | None = None
     code_interpreter_efforts: list[Name] | None = None
     sampling_efforts: list[Name] | None = None
-    unsupported_tiers: list[Name] = Field(default_factory=list)
     context: PositiveInt | None = None
     max_input: PositiveInt | None = None
     max_output: PositiveInt | None = None
