@@ -64,3 +64,53 @@ async def test_decision_contract(service, endpoint, caplog):
         body["reasoning_effort"] = "none"
     assert json.loads(second.content) == body
     assert not any(s in caplog.text for s in ("Choose two!", "first-key", "Default {safe}"))
+
+
+async def test_openai_sdk_returns_native_outputs(service):
+    def handle(request):
+        if request.url.path.endswith("/decisions"):
+            return choice()
+        if request.url.path.endswith("/chat/completions"):
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chat-1",
+                    "model": "native",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {"role": "assistant", "content": "hello"},
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp_123",
+                "model": "native",
+                "object": "response",
+                "created_at": 1,
+                "output": [
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "id": "msg",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": "hello", "annotations": []}],
+                    }
+                ],
+            },
+        )
+
+    async with service(handle) as client:
+        sdk = AsyncOpenAI(api_key="router-test-key", base_url="http://test/v1", http_client=client)
+        chat = await sdk.chat.completions.create(
+            model="auto", messages=[{"role": "user", "content": "hi"}]
+        )
+        result = await sdk.responses.create(model="auto", input="hi")
+        assert result.output_text == chat.choices[0].message.content == "hello"
+        assert result.model == chat.model == "native"

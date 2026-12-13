@@ -275,3 +275,48 @@ async def test_50_active_interpreter_streams_and_50_parallel_downloads(service):
             assert download.headers["content-type"] == "image/png"
             assert download.content == files[i].first + files[i].last
             assert streams[i].closed and files[i].closed
+
+
+async def test_50_concurrent_multipart_uploads_stream_to_the_selected_account(service):
+    # A client will not send its last chunk until all upstreams receive their first.
+    barrier = asyncio.Barrier(51)
+    release = asyncio.Event()
+
+    class Uploads(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            assert request.headers["authorization"] == "Bearer second-key"
+            assert request.headers["content-type"] == "multipart/form-data; boundary=boundary"
+            assert isinstance(request.stream, httpx.AsyncByteStream)
+            chunks = aiter(request.stream)
+            first = await anext(chunks)
+            number = int(first.rsplit(b"\r\n", 1)[-1])
+            await barrier.wait()
+            rest = b"".join([part async for part in chunks])
+            assert rest == f" body {number}\r\n--boundary--\r\n".encode()
+            return httpx.Response(200, json={"id": f"file-{number}"})
+
+    async def body(index):
+        yield (
+            b'--boundary\r\nContent-Disposition: form-data; name="file"; filename="x.csv"\r\n\r\n'
+            + str(index).encode()
+        )
+        await release.wait()
+        yield f" body {index}\r\n--boundary--\r\n".encode()
+
+    async with service(Uploads()) as client:
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            tasks = [
+                group.create_task(
+                    client.post(
+                        "/v1/files",
+                        content=body(i),
+                        headers={"content-type": "multipart/form-data; boundary=boundary"},
+                    )
+                )
+                for i in range(50)
+            ]
+            await barrier.wait()
+            assert _slots(client) == (50, 0)
+            release.set()
+        assert _slots(client) == (0, 0)
+        assert [task.result().json()["id"] for task in tasks] == [f"file-{i}" for i in range(50)]

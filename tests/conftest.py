@@ -45,7 +45,12 @@ def service(tmp_path, monkeypatch):
         path = tmp_path / "config.yaml"
         path.write_text(yaml.safe_dump(spec | overrides, sort_keys=False))
         catalog = load_catalog()
-        app = create_app(load_config(path, catalog), catalog, httpx.MockTransport(handler))
+        transport = (
+            handler
+            if isinstance(handler, httpx.AsyncBaseTransport)
+            else httpx.MockTransport(handler)
+        )
+        app = create_app(load_config(path, catalog), catalog, transport)
         async with (
             app.router.lifespan_context(app),
             httpx.AsyncClient(
