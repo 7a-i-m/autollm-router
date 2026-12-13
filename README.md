@@ -6,8 +6,8 @@
 Use `auto` for OpenAI-compatible Chat Completions and Responses. AutoLLM selects
 the model and reasoning effort, then relays the reply with the actual model ID.
 
-[Quick start](#quick-start) · [LibreChat](integrations/librechat/README.md) ·
-[Design](docs/architecture.md) · [Tests](docs/validation.md) · [Spec](docs/AutoLLM-SPEC-v1.5.md)
+[Quick start](#quick-start) · [Design](docs/architecture.md) ·
+[Tests](docs/validation.md) · [Original spec](docs/AutoLLM-SPEC-v1.5.md)
 
 [![AutoLLM filters by capabilities and ownership. One match goes directly to the provider, multiple matches use OpenAI Decisions, and no matches return HTTP 400. Resource requests bypass selection.](docs/routing.svg)](docs/routing.svg)
 
@@ -46,8 +46,9 @@ Restart after changing configuration, credentials or the catalog.
 
 ## Send a request
 
-Export `AUTOLLM_API_KEY` in the client shell. All `/v1` routes and `/metrics`
-require it. Routing and generation can incur charges.
+Set your client's base URL to `http://127.0.0.1:8000/v1`, API key to
+`AUTOLLM_API_KEY` from `.env`, and model to `auto`. For curl, export the key
+in your shell. Routing and generation can incur charges.
 
 ```sh
 base=http://127.0.0.1:8000/v1
@@ -86,7 +87,7 @@ fallback: [hosted]
   The decision provider must support `POST /decisions`.
 - **Models** pair a provider and model ID with an optional fixed effort. Add a
   `description` to guide selection. Names imply no ranking. See the
-  [three-model example](autollm.example.yaml) or [OpenAI + local Chat](integrations/librechat/autollm.mixed.yaml).
+  [three-model example](autollm.example.yaml) or [OpenAI + local Chat](autollm.mixed.example.yaml).
 - **Effort** replaces the client's `reasoning_effort` (Chat) or `reasoning.effort`
   (Responses). Omitted or null removes the override. `none` is an explicit API
   value. Only model and effort change.
@@ -177,10 +178,9 @@ with `DELETE /v1/containers/{id}` for each container and `DELETE /v1/files/{id}`
 
 ## Operations
 
-**Run one worker and one replica.** The service key grants access to all observed
-resources. Enforce user access in the client and isolate tenants. For LibreChat,
-[check quotas and native Python support](integrations/librechat/README.md)
-before deployment.
+**Run one worker and one replica.** The service key protects `/v1` and `/metrics`
+and grants access to all observed resources. Enforce user permissions and
+quotas in the client. Keep tenants isolated.
 
 | Limit | Behavior |
 | --- | --- |

@@ -3,9 +3,8 @@
 
 # Validation · 2026-12-13
 
-All tests used synthetic data. Eight-hour endurance and live load (AC-10),
-live LibreChat expiry (CI-10), production quotas and a representative quality
-study remain open.
+All tests used synthetic data. Eight-hour endurance, live load, a second live
+provider, production quotas and a representative quality study remain open.
 
 ## Local checks
 
@@ -26,21 +25,6 @@ project key in `.env` and run `uv run pytest -m live tests/live`. **Charges appl
   and reused the container in a non-streamed turn.
 - Explicit creation and file listing worked. A container set to expire after
   one idle minute returned the expected error after 90 seconds.
-
-## LibreChat
-
-[Browser checks](../integrations/librechat/README.md) used
-`eptm/librechat:v0.8.8-v2` (image `29890738de90`, config `1.3.17`).
-
-| Backend | Observed |
-| --- | --- |
-| Live OpenAI, simulated text extraction | Two streamed turns reused one Python container. The UI displayed 43, a downloadable 900 × 600 PNG, then 50. Test Responses and container deleted. |
-| Simulated generation, Decisions and RAG | Both presets streamed. Text, PNG, CSV, File Search with sources, cancellation and HTTP 400 display passed. |
-| Simulated native Python | JSON and streaming retrieved the PNG. A 404 triggered a fresh container and repeat upload. |
-
-Live UI expiry, non-streamed live Python in the UI, a real RAG index and a live
-second provider remain unverified. Check [quota enforcement](../integrations/librechat/README.md#before-production),
-retention and account isolation before deployment.
 
 ## Simulated load
 

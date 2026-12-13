@@ -57,9 +57,9 @@
   </g>
 
   <g class="endpoint">
-    <rect x="227" y="20" width="366" height="58" rx="14"/>
-    <path d="M260 37h29v19h-16l-8 7v-7h-5z M267 45h15" class="line" color="#53e4c0"/>
-    <text x="432" y="56" class="heading">LibreChat or API client</text>
+    <rect x="205" y="20" width="410" height="58" rx="14"/>
+    <path d="M228 37h29v19h-16l-8 7v-7h-5z M235 45h15" class="line" color="#53e4c0"/>
+    <text x="432" y="56" class="heading">OpenAI-compatible client</text>
   </g>
   <rect x="227" y="109" width="366" height="70" rx="14" class="box"/>
   <text x="410" y="138" class="heading">AutoLLM Router</text>
@@ -89,8 +89,8 @@
   </g>
 
   <g class="relay">
-    <path d="M205 488H81q-15 0-15-15v-96 M66 201V64q0-15 15-15h146" class="line"/>
-    <use href="#arrow" transform="translate(226 49) rotate(-90)"/>
+    <path d="M205 488H81q-15 0-15-15v-96 M66 201V64q0-15 15-15h124" class="line"/>
+    <use href="#arrow" transform="translate(204 49) rotate(-90)"/>
     <use href="#arrow" transform="translate(66 380) rotate(180)"/>
     <path d="M52 233h6l5-13 6 24 5-11h7" class="line"/>
     <text x="68" y="273" class="heading">Relay</text>

@@ -1,8 +1,7 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Example router config for the same two LibreChat protocol presets.
-# Replace the local address and model with those of your private server.
+# Replace the local URL and model ID with those of your private Chat server.
 providers:
   hosted:
     base_url: https://api.openai.com/v1
