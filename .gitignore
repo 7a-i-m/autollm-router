@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
+# SPDX-License-Identifier: GPL-3.0-only
+
+.env
+.env.*
+!.env.example
+autollm.yaml
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.ty/
+.coverage*
+dist/
+build/
+*.egg-info/
