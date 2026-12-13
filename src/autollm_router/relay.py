@@ -36,6 +36,7 @@ class Events:
         self.after_cr = False
         self.skip = False
         self.nonempty = False
+        self.done = False
 
     def feed(self, chunk: bytes) -> Iterator[dict]:
         """Yield complete JSON objects and carry partial SSE data into the next call."""
@@ -52,13 +53,17 @@ class Events:
             self.append(piece)
             if not self.nonempty:
                 # A blank line ends the event. Only now is the payload ready to parse.
-                if self.data and not self.skip:
+                if not self.skip and self.data == b"[DONE]\n":
+                    self.done = True
+                elif self.data and not self.skip:
                     try:
                         event = json.loads(self.data)
                         if isinstance(event, dict):
+                            if event.get("type") == "response.completed":
+                                self.done = True
                             yield event
                     except (ValueError, RecursionError):
-                        pass  # Includes [DONE]. The original bytes are always relayed.
+                        pass  # Malformed events are still relayed byte for byte.
                 self.data.clear()
                 self.skip = False
             elif not self.skip and self.line.startswith(b"data:"):
@@ -97,11 +102,13 @@ def headers(response: httpx.Response) -> dict[str, str]:
         "last-modified",
         "expires",
     }
-    # Connection can identify additional headers that apply only to this HTTP hop.
-    connection = {v.strip().lower() for v in response.headers.get("connection", "").split(",")}
+    # Starlette encodes header values as Latin-1. Decode with the same codec
+    # to preserve the original bytes, including UTF-8 download filenames.
+    raw = httpx.Headers(response.headers.raw, encoding="latin-1")
+    connection = {v.strip().lower() for v in raw.get("connection", "").split(",")}
     return {
         k: v
-        for k, v in response.headers.items()
+        for k, v in raw.items()
         if (k in allowed or k.startswith("x-ratelimit-")) and k not in connection
     }
 
@@ -145,24 +152,23 @@ async def relay(
         else None
     )
     generation = trace.endpoint in ("chat/completions", "responses")
-    usage = None
+    stored_response = trace.endpoint == "response_resource" and request.method != "DELETE"
 
     def observe(data: dict) -> None:
         """Learn resource IDs and detect failures even inside an HTTP 200 stream."""
-        nonlocal usage
         if generation:
             assert trace.provider
             affinity.observe(data, trace.provider, trace)
+        else:
+            observe_resource(request, data, affinity, trace)
+        if generation or stored_response:
             frame = data.get("response", data)
             if data.get("type") in ("error", "response.failed") or data.get("error"):
                 trace.failed = True
-            if isinstance(frame, dict) and frame.get("status") == "failed":
-                trace.failed = True
-            # Usage can recur in cumulative snapshots. Charge the last report once.
-            if isinstance(frame, dict) and frame.get("usage") is not None:
-                usage = frame["usage"]
-        else:
-            observe_resource(request, data, affinity, trace)
+            if isinstance(frame, dict):
+                if frame.get("status") in ("failed", "incomplete"):
+                    trace.failed = True
+                trace.observe_usage(frame)
 
     async def chunks():
         """Observe each chunk before delivery so cited files are immediately usable."""
@@ -174,6 +180,10 @@ async def relay(
                     observe(event)
             # Starlette awaits the client write before requesting the next chunk.
             yield chunk
+        # Clean HTTP EOF can still truncate a model's answer. Record the error
+        # without fabricating a final event or retrying the request.
+        if events and (generation or stored_response) and not events.done:
+            trace.failed = True
 
     try:
         if response.is_success and (binary or events):
@@ -183,7 +193,8 @@ async def relay(
         else:
             data = await read_limited(response)
             if not response.is_success:
-                usage = error_usage(data)
+                if generation:
+                    trace.reported_usage = error_usage(data)
                 data = provider.redact_error(data)
             else:
                 try:
@@ -194,5 +205,5 @@ async def relay(
                     observe(parsed)
             await Response(data, status, outgoing)(request.scope, request.receive, send)
     finally:
-        if generation:
-            trace.record_usage("generation", usage)
+        if generation or stored_response:
+            trace.finish_usage()

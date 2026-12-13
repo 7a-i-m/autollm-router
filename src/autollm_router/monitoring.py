@@ -103,6 +103,9 @@ class Monitor:
         self.registry = CollectorRegistry() if config.prometheus else None
         self.metrics = _Metrics(self.registry) if self.registry is not None else None
         self.sessions: OrderedDict[tuple[str, str], float] = OrderedDict()
+        # A stored response can report usage only after generation finishes.
+        # Retain just the account/ID and expiry for attempts awaiting a total.
+        self.pending: OrderedDict[tuple[str, str], float] = OrderedDict()
 
     def active(self, delta: int) -> None:
         """Adjust the count of occupied request slots, including open streams."""
@@ -120,6 +123,11 @@ def _count(value: object) -> bool:
     return type(value) is int and 0 <= value < 2**63
 
 
+def _cache_details(usage: dict) -> dict | None:
+    """Accept either dialect's optional input breakdown."""
+    return usage.get("input_tokens_details", usage.get("prompt_tokens_details", {}))
+
+
 def _tokens(usage: object) -> dict[str, int] | None:
     """Normalize Responses and Chat Completions usage into distinct billing categories.
 
@@ -129,26 +137,29 @@ def _tokens(usage: object) -> dict[str, int] | None:
         return None
     inputs = usage.get("input_tokens", usage.get("prompt_tokens"))
     outputs = usage.get("output_tokens", usage.get("completion_tokens"))
-    details = usage.get("input_tokens_details", usage.get("prompt_tokens_details", {}))
+    details = _cache_details(usage)
     if details is None:
         details = {}
     if not isinstance(details, dict):
         return None
-    cached = details.get("cached_tokens", 0)
-    writes = details.get("cache_write_tokens", 0)
+    # SDKs may serialize absent cache categories as null. Preserve the totals
+    # and leave unattributed tokens in ordinary input for a partial estimate.
+    cached = 0 if details.get("cached_tokens") is None else details["cached_tokens"]
+    writes = 0 if details.get("cache_write_tokens") is None else details["cache_write_tokens"]
     lifetimes = details.get("cache_write_tokens_details", {})
     if lifetimes is None:
         lifetimes = {}
     if not isinstance(lifetimes, dict):
         return None
-    extended = lifetimes.get("ttl_12h_tokens", 0)
+    extended = 0 if lifetimes.get("ttl_12h_tokens") is None else lifetimes["ttl_12h_tokens"]
     if not all(_count(n) for n in (inputs, outputs, cached, writes, extended)):
         return None
     # Input includes cache reads and writes. The 12-hour writes are a subset
     # of all writes, so only the remainder gets the default 30-minute rate.
     if cached + writes > inputs or extended > writes:
         return None
-    if lifetimes.get("ttl_30m_tokens", writes - extended) != writes - extended:
+    short = lifetimes.get("ttl_30m_tokens")
+    if short is not None and (not _count(short) or short != writes - extended):
         return None
     return {
         "input": inputs - cached - writes,
@@ -215,6 +226,9 @@ class Trace:
     probabilities: dict[str, float] = field(default_factory=dict)
     fallbacks: list[str] = field(default_factory=list)
     usage: list[dict[str, object]] = field(default_factory=list)
+    reported_usage: object = None
+    response_id: str | None = None
+    nonstandard_tier: bool = False
     partial: bool = False
     failed: bool = False
     cost_usd: float | None = None
@@ -254,6 +268,37 @@ class Trace:
         if metrics := self.monitor.metrics:
             metrics.fallbacks.labels(cause).inc()
 
+    def observe_usage(self, frame: dict) -> None:
+        """Keep the latest cumulative report and the tier actually served."""
+        if frame.get("service_tier") not in (None, "auto", "default"):
+            self.nonstandard_tier = True
+        rid = frame.get("id")
+        if isinstance(rid, str) and 0 < len(rid) <= 512:
+            self.response_id = rid
+        # An in-progress snapshot can contain provisional counts.
+        if frame.get("status") not in ("queued", "in_progress") and frame.get("usage") is not None:
+            self.reported_usage = frame["usage"]
+
+    def finish_usage(self) -> None:
+        """Charge an attempt once, including totals first seen on a later poll."""
+        pending = self.monitor.pending
+        key = (self.provider, self.response_id) if self.provider and self.response_id else None
+        if self.endpoint == "response_resource":
+            # Only a known missing report can be recovered. Repeated retrievals
+            # and ordinary generations never create additional charges.
+            if not key or not self.selected or _tokens(self.reported_usage) is None:
+                return
+            if pending.pop(key, 0) <= monotonic():
+                return
+            # The original request may have incurred other fees, e.g. tools.
+            self.partial = True
+        self.record_usage("generation", self.reported_usage)
+        if key and self.endpoint == "responses" and self.usage[-1]["tokens"] is None:
+            pending[key] = monotonic() + 86_400
+            pending.move_to_end(key)
+            if len(pending) > 10_000:
+                pending.popitem(last=False)
+
     def record_usage(self, phase: str, usage: object, configuration: str | None = None) -> None:
         """Account for one decision or generation attempt, even if usage is missing.
 
@@ -272,7 +317,13 @@ class Trace:
         base = config.providers[model.provider].base_url
         tokens = _tokens(usage)
         reasoning = None
+        partial = phase == "generation" and self.nonstandard_tier
         if tokens and isinstance(usage, dict):
+            cache = _cache_details(usage)
+            if cache is None or any(
+                cache.get(key, 0) is None for key in ("cached_tokens", "cache_write_tokens")
+            ):
+                partial = True
             details = usage.get("output_tokens_details", usage.get("completion_tokens_details"))
             if isinstance(details, dict):
                 reported = details.get("reasoning_tokens")
@@ -280,9 +331,9 @@ class Trace:
                     reasoning = reported
         cost = _cost(tokens, self.monitor.catalog.prices(base, model.model, phase))
         # Keep the subtotal of known charges even if another attempt cannot be priced.
-        if cost is None:
-            self.partial = True
-        else:
+        partial = partial or cost is None
+        self.partial |= partial
+        if cost is not None:
             self.cost_usd = (self.cost_usd or 0) + cost
         self.usage.append(
             {
@@ -293,7 +344,7 @@ class Trace:
                 "tokens": tokens,
                 "reasoning_tokens": reasoning,
                 "cost_usd": cost,
-                "partial": cost is None,
+                "partial": partial,
             }
         )
         if metrics := self.monitor.metrics:

@@ -94,6 +94,44 @@ def test_long_context_and_explicit_zero_rates() -> None:
     assert nullable and nullable["input"] == 1
 
 
+def test_null_cache_category_preserves_token_totals() -> None:
+    trace = Trace(make_monitor(), "chat/completions", selected="a")
+    trace.record_usage(
+        "generation",
+        {
+            "prompt_tokens": 100,
+            "completion_tokens": 10,
+            "prompt_tokens_details": {"cached_tokens": 20, "cache_write_tokens": None},
+        },
+    )
+    assert trace.usage[0]["tokens"] == {
+        "input": 80,
+        "cached_input": 20,
+        "cache_write": 0,
+        "cache_write_12h": 0,
+        "output": 10,
+    }
+    assert trace.partial and trace.usage[0]["partial"]
+
+
+def test_pending_usage_is_scoped_to_account() -> None:
+    monitor = make_monitor()
+    started = Trace(monitor, "responses", selected="a", provider="primary")
+    started.observe_usage({"id": "resp_a", "status": "queued"})
+    started.finish_usage()
+    final = {"id": "resp_a", "usage": {"input_tokens": 2, "output_tokens": 1}}
+    other = Trace(monitor, "response_resource", selected="b", provider="private")
+    other.observe_usage(final)
+    other.finish_usage()
+    assert not other.usage
+    assert ("primary", "resp_a") in monitor.pending
+    monitor.pending["primary", "resp_a"] = 0
+    expired = Trace(monitor, "response_resource", selected="a", provider="primary")
+    expired.observe_usage(final)
+    expired.finish_usage()
+    assert not expired.usage and not monitor.pending
+
+
 @pytest.mark.parametrize(
     "bad_usage",
     [

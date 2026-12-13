@@ -169,3 +169,56 @@ async def test_ttft_excludes_non_output_events(service, token):
         )
         assert response.content == data
         assert ("autollm_ttft_seconds_count" in (await client.get("/metrics")).text) == token
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "terminal"),
+    [
+        ("responses", b'data: {"type":"response.completed"}\n\n'),
+        ("chat/completions", b"data: [DONE]\n\n"),
+    ],
+)
+@pytest.mark.parametrize("complete", [True, False])
+async def test_clean_eof_needs_a_terminal_event(service, endpoint, terminal, complete, caplog):
+    caplog.set_level(logging.INFO, logger="autollm_router.monitoring")
+    if endpoint == "responses":
+        payload = {"input": "hello"}
+        raw = b'data: {"type":"response.output_text.delta","delta":"Hello"}\n\n'
+    else:
+        payload = {"messages": [{"role": "user", "content": "hello"}]}
+        raw = b'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n'
+    if complete:
+        raw += terminal
+
+    def handle(request):
+        if request.url.path.endswith("/decisions"):
+            return choice()
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=Fragmented(raw)
+        )
+
+    async with service(handle) as c:
+        response = await c.post(
+            "/v1/" + endpoint, json={"model": "auto", "stream": True, **payload}
+        )
+    assert response.content == raw
+    (log,) = [
+        json.loads(r.message) for r in caplog.records if r.name == "autollm_router.monitoring"
+    ]
+    assert log["result"] == ("ok" if complete else "error")
+
+
+async def test_download_preserves_raw_utf8_filename(service):
+    filename = 'attachment; filename="測定.csv"'.encode()
+
+    def handle(request):
+        if request.method == "POST":
+            return httpx.Response(200, json={"id": "file_a"})
+        return httpx.Response(200, headers=[(b"Content-Disposition", filename)], content=b"sample")
+
+    async with service(handle) as client:
+        uploaded = await client.post("/v1/files", files={"file": ("demo.csv", b"sample")})
+        assert uploaded.is_success
+        result = await client.get("/v1/files/file_a/content")
+        assert result.content == b"sample"
+        assert (b"content-disposition", filename) in result.headers.raw
