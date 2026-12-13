@@ -1,15 +1,18 @@
 <!-- SPDX-FileCopyrightText: 2026 AutoLLM Router contributors -->
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 
-# AutoLLM Router
+# <img src="docs/icon.svg" alt="" width="40" height="40" align="top"> AutoLLM Router
 
-Use one model name, `auto`, for OpenAI-compatible Chat Completions and Responses.
-AutoLLM filters out incompatible models. If several qualify, [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions)
-chooses one. Clients receive the provider's JSON or event stream with the
-actual model ID.
+Use `auto` for OpenAI-compatible Chat Completions and Responses. AutoLLM selects
+the model and reasoning effort, then relays the reply with the actual model ID.
 
-[LibreChat setup](integrations/librechat/README.md) · [Design](docs/architecture.md) ·
-[Validation](docs/validation.md) · [Specification](docs/AutoLLM-SPEC-v1.5.md)
+[Quick start](#quick-start) · [LibreChat](integrations/librechat/README.md) ·
+[Design](docs/architecture.md) · [Tests](docs/validation.md) · [Spec](docs/AutoLLM-SPEC-v1.5.md)
+
+[![AutoLLM filters by capabilities and ownership. One match goes directly to the provider, multiple matches use OpenAI Decisions, and no matches return HTTP 400. Resource requests bypass selection.](docs/routing.svg)](docs/routing.svg)
+
+AutoLLM tracks resource IDs in memory. Follow-up requests for files, containers
+and stored responses go back to the account that owns them.
 
 ## Quick start
 
@@ -66,7 +69,8 @@ Chat usage, include `"stream_options":{"include_usage":true}`.
 
 ## Configure routing
 
-This minimal `autollm.yaml` uses one account and skips Decisions.
+This minimal `autollm.yaml` has one candidate, so it skips
+[OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions).
 
 ```yaml
 providers:
@@ -86,9 +90,10 @@ fallback: [hosted]
 - **Effort** replaces the client's `reasoning_effort` (Chat) or `reasoning.effort`
   (Responses). Omitted or null removes the override. `none` is an explicit API
   value. Only model and effort change.
-- **Fallback** lists candidates in order. If selection fails, the router uses
-  the first eligible fallback. Generation can retry once if the connection fails
-  before sending or the provider returns HTTP 429. Streams are never replayed.
+- **Fallback** lists candidates in order. A timeout or invalid choice triggers
+  the first eligible fallback. A refusal stops the request. Generation can
+  retry once if the connection fails before sending or the provider returns
+  HTTP 429. Streams are never replayed.
 
 ### Optional settings
 

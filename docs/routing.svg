@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 540" width="820" height="540" role="img" aria-labelledby="title description">
+  <!-- SPDX-FileCopyrightText: 2026 AutoLLM Router contributors -->
+  <!-- SPDX-License-Identifier: GPL-3.0-only -->
+  <title id="title">How AutoLLM routes a request</title>
+  <desc id="description">After authentication, Chat and Responses requests are filtered by capability
+    and ownership. Zero matches return HTTP 400, one goes directly to the provider, and several
+    use OpenAI Decisions. Resource operations bypass selection. AutoLLM relays the provider response
+    to the client and remembers resource IDs for follow-up requests.</desc>
+  <style>
+    text { font: 18px system-ui, sans-serif; fill: #41566b; text-anchor: middle }
+    .heading { font-size: 21px; font-weight: 700; fill: #10283d }
+    .endpoint { fill: #10283d }
+    .endpoint text { fill: white }
+    .line { fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round }
+    .paper { fill: #f6f9fc; stroke: #dce5ec }
+    .box { fill: #fff; stroke: #b9cbd7; stroke-width: 1.5 }
+    .flow { color: #49647c }
+    .relay { color: #057966 }
+    .side { color: #4e55bd }
+    .relay .heading, .side .heading { fill: currentColor }
+    .stop { fill: #a53c23 }
+    .choice { font-size: 19px }
+    @media (max-width: 540px) {
+      text { font-size: 21px }
+      .heading { font-size: 24px }
+      .side .heading, .choice { font-size: 20px }
+    }
+    @media (prefers-color-scheme: dark) {
+      .paper { fill: #101c2a; stroke: #2a3b4b }
+      .box { fill: #16283a; stroke: #435a6e }
+      .endpoint { fill: #25415a }
+      .heading { fill: #f2f7fb }
+      text { fill: #c1d0dd }
+      .flow { color: #92aabd }
+      .relay { color: #53e4c0 }
+      .side { color: #b3b6ff }
+      .stop { fill: #ff9a81 }
+    }
+  </style>
+  <defs>
+    <path id="arrow" d="M-6-5 0 1 6-5" class="line"/>
+    <path id="server" d="M-14-12h28v9h-28z M-14 3h28v9h-28z M-8-7.5h2 M-8 7.5h2" class="line"/>
+  </defs>
+
+  <rect x="1" y="1" width="818" height="538" rx="20" class="paper"/>
+
+  <!-- Generation splits by the number of eligible configurations. -->
+  <g class="flow">
+    <path d="M410 78v31 M410 179v30 M410 276v40 M228 316v-8q0-12 12-12h340q12 0 12 12v8" class="line"/>
+    <use href="#arrow" x="410" y="108"/>
+    <use href="#arrow" x="410" y="208"/>
+    <use href="#arrow" x="228" y="315"/>
+    <use href="#arrow" x="410" y="315"/>
+    <use href="#arrow" x="592" y="315"/>
+    <path d="M410 402v55 M592 402v15q0 12-12 12H410" class="line"/>
+    <use href="#arrow" x="410" y="456"/>
+  </g>
+
+  <g class="endpoint">
+    <rect x="227" y="20" width="366" height="58" rx="14"/>
+    <path d="M260 37h29v19h-16l-8 7v-7h-5z M267 45h15" class="line" color="#53e4c0"/>
+    <text x="432" y="56" class="heading">LibreChat or API client</text>
+  </g>
+  <rect x="227" y="109" width="366" height="70" rx="14" class="box"/>
+  <text x="410" y="138" class="heading">AutoLLM Router</text>
+  <text x="410" y="162">Service key · Request limits</text>
+
+  <rect x="200" y="209" width="420" height="67" rx="14" class="box"/>
+  <text x="410" y="236" class="heading">Chat or Responses</text>
+  <text x="410" y="261">Check capabilities and ownership</text>
+
+  <rect x="130" y="317" width="196" height="85" rx="14" class="box"/>
+  <text x="228" y="349">No match</text>
+  <text x="228" y="378" class="heading stop">HTTP 400</text>
+
+  <rect x="338" y="317" width="144" height="85" rx="14" class="box"/>
+  <text x="410" y="349">One match</text>
+  <text x="410" y="378" class="heading">Direct</text>
+
+  <rect x="494" y="317" width="196" height="85" rx="14" class="box"/>
+  <text x="592" y="340">2+ matches</text>
+  <text x="592" y="366" class="heading choice">OpenAI Decisions</text>
+  <text x="592" y="391">or fallback</text>
+
+  <g class="endpoint">
+    <rect x="205" y="457" width="410" height="63" rx="14"/>
+    <use href="#server" x="251" y="488" color="#53e4c0"/>
+    <text x="432" y="495" class="heading">Hosted or local provider</text>
+  </g>
+
+  <g class="relay">
+    <path d="M205 488H81q-15 0-15-15v-96 M66 201V64q0-15 15-15h146" class="line"/>
+    <use href="#arrow" transform="translate(226 49) rotate(-90)"/>
+    <use href="#arrow" transform="translate(66 380) rotate(180)"/>
+    <path d="M52 233h6l5-13 6 24 5-11h7" class="line"/>
+    <text x="68" y="273" class="heading">Relay</text>
+    <text x="68" y="300">JSON, SSE</text>
+    <text x="68" y="324">or files</text>
+    <text x="68" y="352">Log usage</text>
+  </g>
+  <g class="side">
+    <path d="M593 144h146q15 0 15 15v42 M754 378v95q0 15-15 15H615" class="line"/>
+    <use href="#arrow" x="754" y="200"/>
+    <use href="#arrow" transform="translate(616 488) rotate(90)"/>
+    <path d="M740 222h10l4 5h14v16h-28z M740 231h28" class="line"/>
+    <text x="752" y="273" class="heading">Resources</text>
+    <text x="752" y="300">Route IDs</text>
+    <text x="752" y="324">to their</text>
+    <text x="752" y="348">owner</text>
+  </g>
+</svg>
