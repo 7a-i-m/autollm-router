@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Check candidate compatibility and look up prices for usage accounting.
+"""Check candidate compatibility with each request.
 
 Only the administrator's configuration supplies candidates. The catalog
-describes what each destination can serve and what it charges.
+describes what each destination can serve.
 """
 
 from __future__ import annotations
@@ -13,34 +13,17 @@ import json
 from datetime import date
 from itertools import chain
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Literal
 
 from pydantic import Field, PositiveInt, field_validator, model_validator
 
 from .config import Config, Name, Settings, normalize_url, read_settings
 
-Price = Annotated[float, Field(ge=0)]
 type Endpoint = Literal["chat/completions", "responses"]
 
 
-class Prices(Settings):
-    """USD per million tokens at the standard tier."""
-
-    input: Price
-    output: Price
-    cached_input: Price | None = None
-    cache_write: Price | None = None
-    cache_write_12h: Price | None = None
-    long_context_threshold: PositiveInt | None = None
-    long_input: Price | None = None
-    long_output: Price | None = None
-    long_cached_input: Price | None = None
-    long_cache_write: Price | None = None
-    long_cache_write_12h: Price | None = None
-
-
 class Capabilities(Settings):
-    """Describe one model's supported requests, token limits and rates at one destination."""
+    """Describe one model's supported requests and token limits at one destination."""
 
     endpoints: list[Endpoint] = Field(min_length=1)
     features: list[Name] = Field(default_factory=list)
@@ -53,8 +36,6 @@ class Capabilities(Settings):
     context: PositiveInt | None = None
     max_input: PositiveInt | None = None
     max_output: PositiveInt | None = None
-    generation: Prices | None = None
-    decision: Prices | None = None
 
     @model_validator(mode="after")
     def validate_limits(self) -> Capabilities:
@@ -66,11 +47,10 @@ class Capabilities(Settings):
 
 
 class Destination(Settings):
-    """Group models with the resource operations and container rates at one API base URL."""
+    """Group models and supported resource operations at one API base URL."""
 
     operations: list[Literal["files", "containers", "responses"]] = Field(default_factory=list)
     models: dict[Name, Capabilities]
-    container_prices: dict[Name, Price] | None = None
 
 
 class Catalog(Settings):
@@ -97,19 +77,6 @@ class Catalog(Settings):
         """Require an explicit declaration before forwarding a resource operation."""
         destination = self.destinations.get(base_url)
         return destination is not None and operation in destination.operations
-
-    def prices(self, base_url: str, model: str, phase: str) -> dict[str, float] | None:
-        """Return the known decision or generation rates, preserving explicit zero prices."""
-        metadata = self.lookup(base_url, model)
-        if not metadata:
-            return None
-        prices = metadata.decision if phase == "decision" else metadata.generation
-        return prices.model_dump(exclude_none=True) if prices else None
-
-    def container_prices(self, base_url: str) -> dict[str, float] | None:
-        """Look up session prices by container memory size for this destination."""
-        destination = self.destinations.get(base_url)
-        return destination.container_prices if destination else None
 
     def exclusions(self, config: Config, endpoint: str, payload: dict) -> dict[str, str]:
         """Map each incompatible candidate name to its first technical exclusion reason.
@@ -199,8 +166,8 @@ def _objects(value: object):
 def _requirements(payload: dict, endpoint: str) -> tuple[set[str], int]:
     """Return required features and an input token estimate for the native endpoint.
 
-    Budget one token per UTF-8 byte of visible text and tool definitions. Opaque
-    files, prior server state and image costs are left to the upstream tokenizer.
+    Budget one token per UTF-8 byte of visible text and tool definitions.
+    The upstream tokenizer counts opaque files, prior server state and images.
     """
     required: set[str] = set()
     size = 0

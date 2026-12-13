@@ -7,9 +7,8 @@ import logging
 import pytest
 from prometheus_client import generate_latest
 
-from autollm_router.catalog import load_catalog
 from autollm_router.config import Config
-from autollm_router.monitoring import Monitor, Trace, _cost, _tokens
+from autollm_router.monitoring import Monitor, Trace, _tokens
 
 
 def make_monitor(*, enabled: bool = True) -> Monitor:
@@ -17,7 +16,6 @@ def make_monitor(*, enabled: bool = True) -> Monitor:
         {
             "providers": {
                 "primary": {"base_url": "https://api.openai.com/v1"},
-                "other": {"base_url": "https://api.openai.com/v1"},
                 "private": {"base_url": "https://private.example/v1"},
             },
             "decision_model": {"provider": "primary", "model": "gpt-6-luna"},
@@ -30,10 +28,10 @@ def make_monitor(*, enabled: bool = True) -> Monitor:
             "prometheus": enabled,
         }
     )
-    return Monitor(config, load_catalog())
+    return Monitor(config)
 
 
-def test_cost_and_token_dimensions() -> None:
+def test_token_counts_by_phase_and_category() -> None:
     monitor = make_monitor()
     trace = Trace(monitor, "responses", selected="a")
     trace.record_usage("decision", {"input_tokens": 3, "output_tokens": 2})
@@ -50,51 +48,32 @@ def test_cost_and_token_dimensions() -> None:
             "output_tokens_details": {"reasoning_tokens": 8},
         },
     )
-    assert trace.usage[1]["tokens"] == {
+    generation = {
         "input": 50,
         "cached_input": 20,
         "cache_write": 20,
         "cache_write_12h": 10,
         "output": 10,
     }
+    assert trace.usage[1]["tokens"] == generation
     assert trace.usage[1]["reasoning_tokens"] == 8
-    generation = (50 * 2 + 20 * 0.1 + 20 * 2.5 + 10 * 5 + 10 * 10) / 1_000_000
-    decision = 3 * 0.1 / 1_000_000
-    assert trace.cost_usd == pytest.approx(generation + decision)
-    assert not trace.partial
     registry = monitor.registry
     assert registry is not None
-    for phase, name, model, expected in [
-        ("decision", "", "gpt-6-luna", decision),
+    assert b"autollm_cost" not in generate_latest(registry)
+    for phase, name, model, counts in [
+        ("decision", "", "gpt-6-luna", {"input": 3, "output": 2}),
         ("generation", "a", "gpt-6.2-sol", generation),
     ]:
         labels = {"phase": phase, "provider": "primary", "configuration": name, "model": model}
-        assert registry.get_sample_value("autollm_cost_usd_total", labels) == pytest.approx(
-            expected
-        )
-
-
-def test_long_context_and_explicit_zero_rates() -> None:
-    tokens = _tokens(
-        {
-            "prompt_tokens": 100,
-            "prompt_tokens_details": {"cached_tokens": 4},
-            "completion_tokens": 1,
-        }
-    )
-    rates = {"input": 1.0, "output": 2.0, "cached_input": 0.0}
-    assert _cost(tokens, rates) == pytest.approx(98 / 1_000_000)
-    assert _cost(tokens, dict.fromkeys(rates, 0.0)) == 0
-    assert _cost(tokens, {"input": 1.0, "output": 2.0}) is None
-    rates["long_context_threshold"] = 99
-    assert _cost(tokens, rates) is None
-    rates.update(long_cached_input=1, long_input=2, long_output=3)
-    assert _cost(tokens, rates) == pytest.approx((96 * 2 + 4 + 3) / 1_000_000)
-    nullable = _tokens({"prompt_tokens": 1, "completion_tokens": 2, "prompt_tokens_details": None})
-    assert nullable and nullable["input"] == 1
+        for kind, count in counts.items():
+            assert (
+                registry.get_sample_value("autollm_tokens_total", {**labels, "kind": kind}) == count
+            )
 
 
 def test_null_cache_category_preserves_token_totals() -> None:
+    nullable = _tokens({"prompt_tokens": 1, "completion_tokens": 2, "prompt_tokens_details": None})
+    assert nullable and nullable["input"] == 1
     trace = Trace(make_monitor(), "chat/completions", selected="a")
     trace.record_usage(
         "generation",
@@ -111,7 +90,6 @@ def test_null_cache_category_preserves_token_totals() -> None:
         "cache_write_12h": 0,
         "output": 10,
     }
-    assert trace.partial and trace.usage[0]["partial"]
 
 
 def test_pending_usage_is_scoped_to_account() -> None:
@@ -145,12 +123,11 @@ def test_pending_usage_is_scoped_to_account() -> None:
         {"input_tokens": 1, "output_tokens": 1, "input_tokens_details": {"cached_tokens": 2}},
     ],
 )
-def test_missing_usage_and_unknown_prices(bad_usage: object) -> None:
+def test_missing_usage_on_first_attempt(bad_usage: object) -> None:
     monitor = make_monitor()
     trace = Trace(monitor, "chat/completions", selected="b")
     trace.record_usage("generation", bad_usage, "a")
     trace.record_usage("generation", {"prompt_tokens": 5, "completion_tokens": 1})
-    assert trace.partial and trace.cost_usd is None
     assert trace.usage[0]["tokens"] is None
     assert trace.usage[1]["tokens"] is not None
     registry = monitor.registry
@@ -162,7 +139,6 @@ def test_missing_usage_and_unknown_prices(bad_usage: object) -> None:
         "model": "gpt-6.2-sol",
     }
     assert registry.get_sample_value("autollm_missing_usage_total", labels) == 1
-    assert registry.get_sample_value("autollm_cost_usd_total", labels) is None
     assert (
         registry.get_sample_value(
             "autollm_tokens_total",
@@ -200,28 +176,6 @@ def test_confidence_belongs_to_original_valid_decision() -> None:
     assert registry.get_sample_value("autollm_fallbacks_total", {"cause": "connection"}) == 3
 
 
-def test_container_estimates_are_partial_and_deduplicated_by_account() -> None:
-    monitor = make_monitor()
-    trace = Trace(monitor, "containers")
-    trace.container("primary", "cntr_example", "4g", created=True)
-    trace.container("primary", "cntr_example", "4g", created=True)
-    assert trace.partial and trace.cost_usd == pytest.approx(0.12)
-    reused = Trace(monitor, "responses", selected="a")
-    reused.container("primary", "cntr_example", "4g", created=True)
-    reused.container("primary", "cntr_opaque", "1g")
-    reused.container("primary", "cntr_unknown", created=True)
-    assert reused.partial and reused.cost_usd is None
-    other = Trace(monitor, "containers")
-    other.container("other", "cntr_example", "4g", created=True)
-    assert other.cost_usd == pytest.approx(0.12)
-    registry = monitor.registry
-    assert registry is not None
-    assert b"cntr_" not in generate_latest(registry)
-    monitor.sessions[("primary", "cntr_example")] = 0
-    other.container("other", "new", "1g", created=True)
-    assert ("primary", "cntr_example") not in monitor.sessions
-
-
 def test_no_metrics_keeps_sanitized_structured_logs(caplog: pytest.LogCaptureFixture) -> None:
     monitor = make_monitor(enabled=False)
     monitor.active(1)
@@ -229,7 +183,6 @@ def test_no_metrics_keeps_sanitized_structured_logs(caplog: pytest.LogCaptureFix
     trace = Trace(monitor, "responses", selected="a")
     trace.decision("a", 0.8, {"a": 0.8, "b": float("nan"), "private key": 0.4})
     trace.record_usage("generation", {"input_tokens": 1, "output_tokens": 4, "private": "token"})
-    trace.container("primary", "private container")
     with caplog.at_level(logging.INFO, logger="autollm_router.monitoring"):
         trace.finish(200)
     assert monitor.registry is None and monitor.metrics is None
@@ -237,8 +190,10 @@ def test_no_metrics_keeps_sanitized_structured_logs(caplog: pytest.LogCaptureFix
     entry = json.loads(caplog.messages[-1])
     assert entry["probabilities"] == {"a": 0.8}
     assert entry["configuration"] == "a"
-    assert entry["cost_usd"] == pytest.approx(42 / 1_000_000)
-    assert entry["partial"] is True
+    assert {"cost_usd", "container_cost_usd", "partial"}.isdisjoint(entry)
+    (usage,) = entry["usage"]
+    assert {"cost_usd", "partial"}.isdisjoint(usage)
+    assert usage["tokens"]["output"] == 4
     assert entry["request_id"] == trace.request_id
     assert entry["request_id"] != Trace(monitor, "responses").request_id
 

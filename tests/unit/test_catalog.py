@@ -220,17 +220,20 @@ def test_example_routing_instructions(filename, monkeypatch, catalog):
     assert instructions.endswith(config.custom_prompt)
 
 
+def test_catalog_contains_only_technical_metadata(catalog):
+    for destination in catalog.model_dump()["destinations"].values():
+        assert "container_prices" not in destination
+        for model in destination["models"].values():
+            assert "generation" not in model and "decision" not in model
+
+
 def test_packaged_catalog_and_example(monkeypatch, catalog, minimal):
     monkeypatch.setenv("OPENAI_API_KEY", "provider-test")
     path = Path(__file__).parents[2] / "autollm.example.yaml"
     config = load_config(path, catalog)
     url = config.providers["openai"].base_url
     assert catalog.supports(url, "containers")
-    assert catalog.container_prices(url) == {"1g": 0.03, "4g": 0.12, "16g": 0.48, "64g": 1.92}
-    assert catalog.prices("https://other.test/v1", "gpt-6-luna", "generation") is None
-    assert catalog.prices(url, "gpt-6-luna", "decision") != catalog.prices(
-        url, "gpt-6-luna", "generation"
-    )
+    assert catalog.lookup("https://other.test/v1", "gpt-6-luna") is None
     for payload in (
         {"temperature": 0},
         {"tools": [{"type": "function"}]},
@@ -261,15 +264,11 @@ destinations:
         features: [code_interpreter]
         code_interpreter_efforts: [high]
         context: 128
-        generation: {input: 0, output: 0}
 """)
     catalog = load_catalog(path)
     config = load_config(minimal, catalog)
     assert not catalog.supports("https://api.openai.com/v1", "containers")
-    assert catalog.prices("http://vllm:8000/v1", "custom", "generation") == {
-        "input": 0,
-        "output": 0,
-    }
+    assert catalog.lookup("http://vllm:8000/v1", "custom") is not None
     assert set(
         catalog.exclusions(config, "responses", {"tools": [{"type": "code_interpreter"}]})
     ) == {"first"}
@@ -278,12 +277,11 @@ destinations:
         len(catalog.exclusions(config, "responses", {"input": "x" * 120, "max_output_tokens": 9}))
         == 2
     )
-    for src, dst in (("128", "0"), ("input: 0", "input: -1"), ("input: 0", "input: .inf")):
-        original = path.read_text()
-        path.write_text(original.replace(src, dst))
+    original = path.read_text()
+    for invalid in ("context: 0", "context: 128\n        max_output: 129", "unknown: true"):
+        path.write_text(original.replace("context: 128", invalid))
         with pytest.raises(ValueError):
             load_catalog(path)
-        path.write_text(original)
 
 
 @pytest.mark.parametrize(

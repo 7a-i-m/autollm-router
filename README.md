@@ -135,10 +135,9 @@ the effort when set. Here is the entry for `quick`.
   Description: Extract a stated fact or rephrase a short passage.
 ```
 
-AutoLLM uses your wording. The catalog adds no descriptions or prices to the
-prompt. Shared preferences in `custom_prompt` come last. The latest user
-message, recent history, tool details and attachment types go in a separate
-`input` field. Routing instructions never enter the generation prompt.
+AutoLLM uses your wording. Shared preferences in `custom_prompt` come last.
+The latest user message, recent history, tool details and attachment types go
+in a separate `input` field. Routing instructions never enter the generation prompt.
 
 ### Optional settings
 
@@ -155,7 +154,6 @@ AutoLLM looks up each candidate by provider `base_url` and exact `model` ID in
 the [catalog](src/autollm_router/model_catalog.yaml). **The router still starts
 if the pair is missing.** That candidate qualifies only for plain text
 `/v1/chat/completions`. The provider checks token limits and reasoning effort.
-AutoLLM records reported tokens but cannot estimate the candidate's cost.
 
 For example, in the [mixed configuration](autollm.mixed.example.yaml), even
 a text-only `/v1/responses` request goes to `remote`. AutoLLM also excludes
@@ -179,8 +177,10 @@ and add the matching URL and model ID under `destinations`.
 ```
 
 Set `AUTOLLM_CATALOG` to the full replacement file's path. In Docker, mount it
-read-only at that path. Verify [capabilities](https://developers.openai.com/api/docs/models)
-and [prices](https://developers.openai.com/api/docs/pricing) before deployment.
+read-only at that path. If upgrading a custom catalog, remove `container_prices`
+from destinations and `generation` and `decision` pricing blocks from models.
+
+Verify [capabilities](https://developers.openai.com/api/docs/models) before deployment.
 Context checks budget one token per UTF-8 byte of visible text and tool schemas,
 plus requested output. Providers validate images, opaque files and remote state.
 
@@ -251,9 +251,9 @@ logging. AutoLLM stores no conversations. Decisions can receive up to 24,576
 bytes of evidence, including user messages and tool descriptions. The generation
 provider receives the full routed request. Check both providers' retention policies.
 
-JSON logs and Prometheus report routing, timings, errors, usage and estimated
-cost. Missing usage, special rates and tool sessions can make estimates
-incomplete. Reconcile them with provider invoices.
+JSON logs and Prometheus report routing, timings, errors and token counts
+for Decisions and generation separately. AutoLLM flags missing usage.
+Check your provider's billing dashboard for charges.
 
 ## Development
 

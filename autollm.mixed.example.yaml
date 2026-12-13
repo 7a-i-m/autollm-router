@@ -27,9 +27,9 @@ decision_model:
   provider: hosted
   model: gpt-6-luna
 
-# Only models listed here can answer requests. AutoLLM looks up their capabilities,
-# limits and prices in src/autollm_router/model_catalog.yaml by provider base_url
-# and exact model ID. "remote" and "text" are internal labels.
+# Only models listed here can answer requests. AutoLLM looks up capabilities
+# and limits in src/autollm_router/model_catalog.yaml by provider base_url and
+# exact model ID. "remote" and "text" are internal labels.
 # Each candidate needs a description of the tasks it handles best.
 models:
   remote:
@@ -39,8 +39,8 @@ models:
     description: Multi-step analysis, code review, and detailed explanations.
 
   # The bundled catalog has no entry for my-local-model at http://vllm:8000/v1.
-  # The router still starts. "text" qualifies only for plain text Chat Completions
-  # and its cost is unknown. Even a text-only /v1/responses request goes to "remote".
+  # The router still starts. "text" qualifies only for plain text Chat Completions.
+  # Even a text-only /v1/responses request goes to "remote".
   # For tools, images, files or structured output, "text" cannot serve as a fallback.
   # If "remote" is also ineligible, the client gets HTTP 400.
   #

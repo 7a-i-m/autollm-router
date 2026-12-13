@@ -69,4 +69,5 @@ none. On 498 fully priced pairs, routing cost **61% more** (95% interval
 Routing lost **19 accuracy points** (13–25). In **97/500** cases (19.4%, interval
 14–26%), it used none and failed where low passed. All three experimental
 targets were missed. Intervals resample 84 groups of related tasks. Results
-apply to this workload and configuration. Prices use the bundled catalog.
+apply to this workload and configuration. Estimates used the prices bundled
+with revision `92a9e20`. The router now reports token usage only.

@@ -104,9 +104,6 @@ async def resource(
             body = upload(request)
         elif operation == "containers":
             payload = await read_json(request)
-            if not cid:
-                # Creation responses may omit the memory tier needed for billing.
-                request.state.memory_limit = payload.get("memory_limit")
             references = affinity.constraints(payload)
             if owner and references and references.provider != owner.provider:
                 raise Error("Conflicting upload and container owners")
@@ -126,7 +123,7 @@ async def resource(
 
 
 def observe_resource(request: Request, data: dict, affinity: Affinity, trace: Trace) -> None:
-    """Update ownership and container cost estimates from a successful response.
+    """Update ownership from a successful resource response.
 
     The originating request identifies what was deleted even when the provider
     returns an empty body. Failed requests leave the ownership cache untouched.
@@ -160,9 +157,3 @@ def observe_resource(request: Request, data: dict, affinity: Affinity, trace: Tr
         affinity.discard("container", cid)
     else:
         affinity.add("container", data.get("id"), owner)
-        trace.container(
-            provider,
-            data.get("id"),
-            data.get("memory_limit", getattr(request.state, "memory_limit", None)),
-            created=request.method == "POST",
-        )

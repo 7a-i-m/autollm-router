@@ -1,9 +1,9 @@
 <!-- SPDX-FileCopyrightText: 2026 AutoLLM Router contributors -->
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 
-# Comparing quality and cost
+# Comparing routing quality
 
-Run `uv run pytest tests/evaluation` offline to check scoring, accounting and
+Run `uv run pytest tests/evaluation` offline to check scoring, usage and
 compatibility with mocks. The five [smoke cases](smoke.yaml) are too few to
 estimate quality or savings.
 
@@ -42,17 +42,33 @@ capable. This order only affects evaluation. Choose `--standard` before testing
 
 ## Reading the JSON report
 
+Check coverage, errors, fallbacks and latency first. `reported_tokens` groups
+usage by phase. Output includes reasoning. `missing_usage` counts attempts
+without a usable token report.
+
 | Metric | Calculation | Target |
 | --- | --- | --- |
-| Savings | 1 − routed cost / standard cost across fully priced pairs | ≥30% |
 | Quality loss | Mean standard score minus routed score across compatible pairs | <5 points |
 | Under-routing | Share of cases with a known selection where it failed and a higher-ranked choice passed | <5% |
-
-Check coverage, errors, fallbacks and latency before comparing targets. Costs
-include Decisions, cache rates, retries and reported reasoning tokens. Partial
-prices are excluded. A zero baseline makes savings undefined. The `oracle`
-uses the cheapest passing fixed choice where all passing costs are known
-and excludes decision fees.
+| Savings (optional) | 1 − routed estimate / standard estimate across fully priced pairs | ≥30% |
 
 The 95% intervals use 1,000 paired bootstrap samples. They reflect variation
 across cases only. Missing bounds indicate too few cases or an undefined result.
+
+## Optional token cost comparison
+
+Pass `--rates PATH` to the benchmark only. Supply your own flat USD rates per
+million tokens, keyed by configuration name. These numbers are illustrative.
+
+```yaml
+decision: {input: 1, output: 0}
+generation:
+  quick: {input: 1, output: 2, cached_input: 0.5}
+  reasoned: {input: 1, output: 2, cached_input: 0.5}
+```
+
+Each estimate includes all attempts. Add `cache_write` and `cache_write_12h`
+if relevant. Missing usage or a missing rate for any used category excludes
+that trial from cost comparisons. A zero baseline makes savings undefined.
+The `oracle` picks the cheapest passing fixed choice when all passing choices
+have known rates. Flat rates ignore tool fees, service tiers and context surcharges.

@@ -245,7 +245,6 @@ class Affinity:
             if isinstance(container, str):
                 self.add("container", container, account)
                 self.add("container file", node.get("file_id"), Owner(provider, parent=container))
-                trace.container(provider, container)
             elif typ in ("file_citation", "file_path", "input_file", "output_file"):
                 self.add("file", node.get("file_id"), account)
             self.add("vector store", node.get("vector_store_id"), account)

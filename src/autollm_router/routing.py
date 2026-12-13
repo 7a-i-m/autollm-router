@@ -121,12 +121,6 @@ async def generate(
     name = trace.selected
     assert name is not None
     fallback = next((n for n in config.fallback if n in eligible and n != name), None)
-    # Standard token prices alone may miss tier adjustments or hosted tool fees.
-    if payload.get("service_tier") not in (None, "auto", "default") or payload.get("background"):
-        trace.partial = True
-    for tool in payload.get("tools") or []:
-        if isinstance(tool, dict) and tool.get("type") != "function":
-            trace.partial = True
     while True:
         usage = None
         model = config.models[name]

@@ -39,7 +39,7 @@ class Service:
         """Set up process-local state. The app lifespan supplies the HTTP clients."""
         self.config = config
         self.catalog = catalog
-        self.monitor = Monitor(config, catalog)
+        self.monitor = Monitor(config)
         self.affinity = Affinity()
         self.token = os.environ["AUTOLLM_API_KEY"].encode()
         self.slots = asyncio.Semaphore(100)

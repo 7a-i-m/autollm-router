@@ -14,19 +14,54 @@ import secrets
 import sys
 from collections import Counter
 from contextlib import AsyncExitStack
+from math import isfinite
 from pathlib import Path
 from statistics import mean
+from typing import Annotated, Literal
 
 import httpx
 import yaml
-from pydantic import BaseModel, ConfigDict, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from autollm_router.api import create_app
 from autollm_router.catalog import Catalog, load_catalog
-from autollm_router.config import Config, load_config
+from autollm_router.config import Config, Settings, load_config, read_settings
 
 THRESHOLD = 80
 SEED = 712
+
+type TokenRates = dict[
+    Literal["input", "output", "cached_input", "cache_write", "cache_write_12h"],
+    Annotated[float, Field(ge=0)],
+]
+
+
+class Rates(Settings):
+    """Optional benchmark assumptions in USD per million tokens."""
+
+    decision: TokenRates = Field(default_factory=dict)
+    generation: dict[str, TokenRates]
+
+    def estimate(self, usage: list[dict]) -> float | None:
+        """Require reported usage and a rate for every token category used on every attempt."""
+        if not usage:
+            return None
+        total = 0.0
+        for attempt in usage:
+            rates = (
+                self.decision
+                if attempt["phase"] == "decision"
+                else self.generation.get(attempt["configuration"], {})
+            )
+            if not attempt["tokens"]:
+                return None
+            # Output already includes reasoning tokens.
+            for kind, count in attempt["tokens"].items():
+                if count:
+                    if kind not in rates:
+                        return None
+                    total += count / 1_000_000 * rates[kind]
+        return total if isfinite(total) else None
 
 
 class Case(BaseModel):
@@ -153,7 +188,6 @@ async def evaluate(
                     "choice": entry["choice"],
                     "seconds": entry["seconds"]["duration"],
                     "fallbacks": entry["fallbacks"],
-                    "cost": None if entry["partial"] else entry["cost_usd"],
                     "usage": entry["usage"],
                 }
             rows.append(row)
@@ -178,45 +212,59 @@ def savings(pairs: list) -> float | None:
     return 1 - sum(pair[0] for pair in pairs) / baseline if baseline > 0 else None
 
 
-def summary(rows: list[dict], fixed: list[str], standard: str) -> dict:
+def summary(rows: list[dict], fixed: list[str], standard: str, rates: Rates | None = None) -> dict:
+    """Score the same trials with or without an optional benchmark rate sheet."""
+    costs: list[dict[str | None, float]] = []
+    if rates:
+        for row in rows:
+            costs.append(
+                {
+                    name: value
+                    for name, trial in row.items()
+                    if (value := rates.estimate(trial["usage"])) is not None
+                }
+            )
+
     def arm(name: str | None):
         trials = [row[name] for row in rows if name in row]
-        priced = [t["cost"] for t in trials if t["cost"] is not None]
         usage = [u for t in trials for u in t["usage"]]
-        totals = {}
-        for phase in ("decision", "generation"):
-            counts = [u["tokens"]["output"] for u in usage if u["phase"] == phase and u["tokens"]]
-            totals[phase] = sum(counts) if counts else None
-        return {
+        totals = {"decision": Counter(), "generation": Counter()}
+        for attempt in usage:
+            if attempt["tokens"]:
+                totals[attempt["phase"]].update(attempt["tokens"])
+        result = {
             "cases": len(trials),
             "incompatible": len(rows) - len(trials),
             "http_status": Counter(t["status"] for t in trials),
             "mean_score": mean(t["score"] for t in trials) if trials else None,
             "mean_seconds": mean(t["seconds"] for t in trials) if trials else None,
-            "priced_cases": len(priced),
-            "mean_priced_usd": mean(priced) if priced else None,
             "attempts": Counter(u["phase"] for u in usage),
-            "reported_output_tokens_including_reasoning": totals,
+            "missing_usage": Counter(u["phase"] for u in usage if u["tokens"] is None),
+            "reported_tokens": totals,
         }
+        if rates:
+            priced = [c[name] for c in costs if name in c]
+            result["priced_cases"] = len(priced)
+            result["mean_priced_usd"] = mean(priced) if priced else None
+        return result
 
     pairs = [(row[None], row[standard]) for row in rows if standard in row]
-    costs = [(a["cost"], b["cost"]) for a, b in pairs if None not in (a["cost"], b["cost"])]
     under = []
     oracle = []
     acceptable = 0
-    for row in rows:
+    for i, row in enumerate(rows):
         direct = row[None]
         passed = [n for n in fixed if n in row and row[n]["score"] >= THRESHOLD]
         if passed:
             acceptable += 1
-            if all(row[n]["cost"] is not None for n in passed):
-                oracle.append(min(row[n]["cost"] for n in passed))
+            if rates and all(n in costs[i] for n in passed):
+                oracle.append(min(costs[i][n] for n in passed))
         if direct["configuration"] in fixed:
             rank = fixed.index(direct["configuration"])
             under.append(
                 direct["score"] < THRESHOLD and any(n in passed for n in fixed[rank + 1 :])
             )
-    return {
+    report = {
         "direct": arm(None),
         "fixed": {n: arm(n) for n in fixed},
         "standard": standard,
@@ -225,14 +273,17 @@ def summary(rows: list[dict], fixed: list[str], standard: str) -> dict:
         "choices": Counter(row[None]["choice"] for row in rows if row[None]["choice"]),
         "fallbacks": Counter(cause for row in rows for cause in row[None]["fallbacks"]),
         "quality_loss_points": interval([b["score"] - a["score"] for a, b in pairs], mean),
-        "savings_fraction": interval(costs, savings),
         "under_routing_fraction": interval(under, mean),
-        "oracle": {
+    }
+    if rates:
+        priced_pairs = [(c[None], c[standard]) for c in costs if None in c and standard in c]
+        report["savings_fraction"] = interval(priced_pairs, savings)
+        report["oracle"] = {
             "cases_with_acceptable_fixed": acceptable,
             "priced_cases": len(oracle),
             "mean_priced_usd": mean(oracle) if oracle else None,
-        },
-    }
+        }
+    return report
 
 
 def main():
@@ -240,6 +291,7 @@ def main():
     parser.add_argument("--live", action="store_true", required=True, help="Allow paid requests")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--catalog", type=Path)
+    parser.add_argument("--rates", type=Path, help="Optional benchmark token rates in YAML")
     parser.add_argument(
         "--fixed", nargs="+", required=True, help="Names in ascending capability order"
     )
@@ -252,12 +304,17 @@ def main():
     os.environ["AUTOLLM_API_KEY"] = secrets.token_hex(32)
     catalog = load_catalog(args.catalog)
     config = load_config(args.config, catalog)
+    rates = read_settings(args.rates, Rates) if args.rates else None
+    if rates and set(rates.generation) - set(config.models):
+        parser.error("Unknown configuration in --rates")
     payload = args.cases.read_bytes()
     cases = TypeAdapter(list[Case]).validate_python(yaml.safe_load(payload))
     if not cases or len({case.id for case in cases}) < len(cases):
         parser.error("Supply cases with unique IDs")
     rows = asyncio.run(evaluate(config, catalog, cases, args.fixed))
-    report = summary(rows, args.fixed, args.standard)
+    report = summary(rows, args.fixed, args.standard, rates)
+    if args.rates:
+        report["rates_sha256"] = hashlib.sha256(args.rates.read_bytes()).hexdigest()
     report["cases_sha256"] = hashlib.sha256(payload).hexdigest()
     report["config_sha256"] = hashlib.sha256(args.config.read_bytes()).hexdigest()
     print(json.dumps(report, indent=2))

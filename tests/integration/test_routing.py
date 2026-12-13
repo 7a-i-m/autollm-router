@@ -320,7 +320,7 @@ async def test_single_local_candidate_removes_effort_and_keeps_logs_without_metr
     ]
     (log,) = (r for r in records if r["configuration"] == "minimal")
     assert log["usage"][0]["tokens"]["output"] == 3
-    assert log["partial"] and log["cost_usd"] is None
+    assert log["usage"][0]["tokens"]["input"] == 2
 
 
 async def test_absent_effort_preserves_other_reasoning_fields(service):

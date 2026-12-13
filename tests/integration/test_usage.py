@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Account for the service tier and the first final usage across Responses polls."""
+"""Check which provider usage fields reach clients, logs and metrics."""
 
 import json
 import logging
@@ -11,7 +11,8 @@ import pytest
 from conftest import SINGLE
 
 REQUEST = {"model": "auto", "input": "Count the letters."}
-FINAL = {"id": "resp_a", "status": "completed", "usage": {"input_tokens": 30, "output_tokens": 5}}
+USAGE = {"input_tokens": 30, "output_tokens": 5}
+FINAL = {"id": "resp_a", "status": "completed", "usage": USAGE}
 
 
 def records(caplog):
@@ -28,18 +29,24 @@ def completed_stream(data):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-async def test_actual_tier_can_override_auto(service, caplog, stream):
+async def test_provider_cost_is_relayed_but_never_tracked(service, caplog, stream):
     caplog.set_level(logging.INFO, logger="autollm_router.monitoring")
+    data = FINAL | {"usage": USAGE | {"cost": 1.23}}
 
     def provider(request):
-        data = {**FINAL, "service_tier": "priority"}
         return completed_stream(data) if stream else httpx.Response(200, json=data)
 
     async with service(provider, **SINGLE) as client:
-        payload = REQUEST | {"service_tier": "auto", "stream": stream}
-        assert (await client.post("/v1/responses", json=payload)).is_success
+        response = await client.post("/v1/responses", json=REQUEST | {"stream": stream})
+        if stream:
+            assert response.content == completed_stream(data).content
+        else:
+            assert response.json() == data
+        metrics = (await client.get("/metrics")).text
+        assert "autollm_tokens_total" in metrics
+        assert "autollm_cost" not in metrics
     (entry,) = records(caplog)
-    assert entry["partial"] and entry["usage"][0]["partial"]
+    assert "cost" not in json.dumps(entry)
     assert entry["usage"][0]["tokens"]["output"] == 5
 
 
@@ -68,7 +75,9 @@ async def test_final_usage_counted_once(service, caplog, mode):
             assert (await client.get("/v1/responses/resp_a")).is_success
 
     entries = records(caplog)
-    charged = [e for e in entries if e["cost_usd"] is not None]
-    assert charged == [entries[0 if mode == "ordinary" else 1]]
-    assert charged[0]["cost_usd"] == pytest.approx((30 * 0.1 + 5 * 0.5) / 1_000_000)
-    assert charged[0]["usage"][0]["configuration"] == "one"
+    # The POST may lack final totals. Only the first completed poll can supply them.
+    (reported,) = [u for entry in entries for u in entry["usage"] if u["tokens"] is not None]
+    assert reported in entries[0 if mode == "ordinary" else 1]["usage"]
+    assert reported["configuration"] == "one"
+    assert reported["tokens"]["input"] == 30
+    assert reported["tokens"]["output"] == 5

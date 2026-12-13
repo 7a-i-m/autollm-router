@@ -1,11 +1,10 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Track routing outcomes, token usage and estimated cost across upstream attempts.
+"""Track routing outcomes and token usage across upstream attempts.
 
-Each client request gets a Trace. All traces share the application's Monitor
-so they can update the same metrics and avoid charging twice for a container.
-Disabling Prometheus leaves cost estimates and structured request logs enabled.
+Each request has its own Trace. Traces share a Monitor for Prometheus metrics
+and pending response IDs. Structured logs work even with Prometheus disabled.
 """
 
 from __future__ import annotations
@@ -14,7 +13,6 @@ import json
 import logging
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from math import isfinite
 from time import monotonic
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -22,7 +20,6 @@ from uuid import uuid4
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
 if TYPE_CHECKING:
-    from .catalog import Catalog
     from .config import Config
 
 logger = logging.getLogger(__name__)
@@ -82,9 +79,6 @@ class _Metrics:
             (*usage, "kind"),
             registry=registry,
         )
-        self.cost = Counter(
-            "autollm_cost_usd", "Estimated costs with known rates in USD.", usage, registry=registry
-        )
         self.missing_usage = Counter(
             "autollm_missing_usage",
             "Attempts without usable token counts.",
@@ -94,15 +88,13 @@ class _Metrics:
 
 
 class Monitor:
-    """Share accounting settings, optional metrics and recent container charges."""
+    """Share metrics and pending usage reports across requests in one application."""
 
-    def __init__(self, config: Config, catalog: Catalog) -> None:
-        """Use the same provider and pricing definitions as the router."""
+    def __init__(self, config: Config) -> None:
+        """Only create collectors when the administrator enables Prometheus."""
         self.config = config
-        self.catalog = catalog
         self.registry = CollectorRegistry() if config.prometheus else None
         self.metrics = _Metrics(self.registry) if self.registry is not None else None
-        self.sessions: OrderedDict[tuple[str, str], float] = OrderedDict()
         # A stored response can report usage only after generation finishes.
         # Retain just the account/ID and expiry for attempts awaiting a total.
         self.pending: OrderedDict[tuple[str, str], float] = OrderedDict()
@@ -123,13 +115,8 @@ def _count(value: object) -> bool:
     return type(value) is int and 0 <= value < 2**63
 
 
-def _cache_details(usage: dict) -> dict | None:
-    """Accept either dialect's optional input breakdown."""
-    return usage.get("input_tokens_details", usage.get("prompt_tokens_details", {}))
-
-
 def _tokens(usage: object) -> dict[str, int] | None:
-    """Normalize Responses and Chat Completions usage into distinct billing categories.
+    """Normalize Responses and Chat Completions usage into disjoint token counts.
 
     Return None when totals are missing or the reported breakdown is inconsistent.
     """
@@ -137,13 +124,12 @@ def _tokens(usage: object) -> dict[str, int] | None:
         return None
     inputs = usage.get("input_tokens", usage.get("prompt_tokens"))
     outputs = usage.get("output_tokens", usage.get("completion_tokens"))
-    details = _cache_details(usage)
+    details = usage.get("input_tokens_details", usage.get("prompt_tokens_details", {}))
     if details is None:
         details = {}
     if not isinstance(details, dict):
         return None
-    # SDKs may serialize absent cache categories as null. Preserve the totals
-    # and leave unattributed tokens in ordinary input for a partial estimate.
+    # SDKs may serialize absent cache categories as null. Keep the input total.
     cached = 0 if details.get("cached_tokens") is None else details["cached_tokens"]
     writes = 0 if details.get("cache_write_tokens") is None else details["cache_write_tokens"]
     lifetimes = details.get("cache_write_tokens_details", {})
@@ -154,8 +140,8 @@ def _tokens(usage: object) -> dict[str, int] | None:
     extended = 0 if lifetimes.get("ttl_12h_tokens") is None else lifetimes["ttl_12h_tokens"]
     if not all(_count(n) for n in (inputs, outputs, cached, writes, extended)):
         return None
-    # Input includes cache reads and writes. The 12-hour writes are a subset
-    # of all writes, so only the remainder gets the default 30-minute rate.
+    # Input includes cache reads and writes. Split the write total by lifetime
+    # so a 12-hour write is counted once.
     if cached + writes > inputs or extended > writes:
         return None
     short = lifetimes.get("ttl_30m_tokens")
@@ -171,26 +157,6 @@ def _tokens(usage: object) -> dict[str, int] | None:
     }
 
 
-def _cost(tokens: dict[str, int] | None, rates: dict[str, float] | None) -> float | None:
-    """Estimate USD for one attempt using catalog rates per million tokens."""
-    if not tokens or not rates:
-        return None
-    # Total input, including cached tokens, selects the rate tier for the whole request.
-    inputs = sum(tokens.values()) - tokens["output"]
-    threshold = rates.get("long_context_threshold")
-    prefix = "long_" if threshold is not None and inputs > threshold else ""
-    total = 0.0
-    for kind, count in tokens.items():
-        if count:
-            rate = rates.get(prefix + kind)
-            # A missing price for a used category makes this estimate unknown.
-            # An explicit zero rate is valid.
-            if rate is None:
-                return None
-            total += (count / 1_000_000) * rate
-    return total if isfinite(total) else None
-
-
 def _probability(value: object) -> float | None:
     """Keep valid confidence and probability values for diagnostics."""
     # The range check also rejects infinities and NaN.
@@ -201,7 +167,7 @@ def _probability(value: object) -> float | None:
 
 @dataclass
 class Trace:
-    """Collect timings, decisions and charges until a client request ends.
+    """Collect timings, decisions and token usage until a client request ends.
 
     A generation fallback can change ``selected`` while ``choice`` retains the
     original decision. Each attempt keeps its own provider and token counts.
@@ -228,11 +194,7 @@ class Trace:
     usage: list[dict[str, object]] = field(default_factory=list)
     reported_usage: object = None
     response_id: str | None = None
-    nonstandard_tier: bool = False
-    partial: bool = False
     failed: bool = False
-    cost_usd: float | None = None
-    container_cost_usd: float | None = None
 
     def decision(
         self,
@@ -269,9 +231,7 @@ class Trace:
             metrics.fallbacks.labels(cause).inc()
 
     def observe_usage(self, frame: dict) -> None:
-        """Keep the latest cumulative report and the tier actually served."""
-        if frame.get("service_tier") not in (None, "auto", "default"):
-            self.nonstandard_tier = True
+        """Keep the latest cumulative report and the ID used to retrieve it."""
         rid = frame.get("id")
         if isinstance(rid, str) and 0 < len(rid) <= 512:
             self.response_id = rid
@@ -280,18 +240,15 @@ class Trace:
             self.reported_usage = frame["usage"]
 
     def finish_usage(self) -> None:
-        """Charge an attempt once, including totals first seen on a later poll."""
+        """Record usage once, including totals first seen on a later poll."""
         pending = self.monitor.pending
         key = (self.provider, self.response_id) if self.provider and self.response_id else None
         if self.endpoint == "response_resource":
-            # Only a known missing report can be recovered. Repeated retrievals
-            # and ordinary generations never create additional charges.
+            # Polls can fill a gap only for an attempt we saw without final counts.
             if not key or not self.selected or _tokens(self.reported_usage) is None:
                 return
             if pending.pop(key, 0) <= monotonic():
                 return
-            # The original request may have incurred other fees, e.g. tools.
-            self.partial = True
         self.record_usage("generation", self.reported_usage)
         if key and self.endpoint == "responses" and self.usage[-1]["tokens"] is None:
             pending[key] = monotonic() + 86_400
@@ -303,7 +260,7 @@ class Trace:
         """Account for one decision or generation attempt, even if usage is missing.
 
         Pass the attempted configuration when it differs from the current selection.
-        Decision costs always belong to the configured decision model.
+        Decision tokens always belong to the configured decision model.
         """
         config = self.monitor.config
         if phase == "decision":
@@ -314,27 +271,14 @@ class Trace:
             if configuration is None:
                 raise ValueError("A generation attempt requires a configuration")
             model = config.models[configuration]
-        base = config.providers[model.provider].base_url
         tokens = _tokens(usage)
         reasoning = None
-        partial = phase == "generation" and self.nonstandard_tier
         if tokens and isinstance(usage, dict):
-            cache = _cache_details(usage)
-            if cache is None or any(
-                cache.get(key, 0) is None for key in ("cached_tokens", "cache_write_tokens")
-            ):
-                partial = True
             details = usage.get("output_tokens_details", usage.get("completion_tokens_details"))
             if isinstance(details, dict):
                 reported = details.get("reasoning_tokens")
                 if _count(reported) and reported <= tokens["output"]:
                     reasoning = reported
-        cost = _cost(tokens, self.monitor.catalog.prices(base, model.model, phase))
-        # Keep the subtotal of known charges even if another attempt cannot be priced.
-        partial = partial or cost is None
-        self.partial |= partial
-        if cost is not None:
-            self.cost_usd = (self.cost_usd or 0) + cost
         self.usage.append(
             {
                 "phase": phase,
@@ -343,8 +287,6 @@ class Trace:
                 "model": model.model,
                 "tokens": tokens,
                 "reasoning_tokens": reasoning,
-                "cost_usd": cost,
-                "partial": partial,
             }
         )
         if metrics := self.monitor.metrics:
@@ -354,51 +296,6 @@ class Trace:
             else:
                 for kind, count in tokens.items():
                     metrics.tokens.labels(*labels, kind).inc(count)
-            if cost is not None:
-                metrics.cost.labels(*labels).inc(cost)
-
-    def container(
-        self,
-        provider: str,
-        container_id: str | None = None,
-        memory_limit: str | None = None,
-        created: bool = False,
-    ) -> None:
-        """Estimate the initial session only for confirmed creations with known memory.
-
-        The elapsed billable duration and minute-pricing eligibility are opaque.
-        A call, citation or download alone cannot establish a charge.
-        """
-        self.partial = True
-        if (
-            not created
-            or not isinstance(container_id, str)
-            or not 0 < len(container_id) <= 512
-            or not isinstance(memory_limit, str)
-        ):
-            return
-        base = self.monitor.config.providers[provider].base_url
-        price = (self.monitor.catalog.container_prices(base) or {}).get(memory_limit)
-        sessions = self.monitor.sessions
-        key = (provider, container_id)
-        now = monotonic()
-        # All entries have the same retention period, so the oldest expires first.
-        # This 24-hour window only controls duplicate accounting. The provider
-        # determines when the actual container expires.
-        while sessions and next(iter(sessions.values())) <= now:
-            sessions.popitem(last=False)
-        if price is None or key in sessions:
-            return
-        sessions[key] = now + 86_400
-        if len(sessions) > 10_000:
-            sessions.popitem(last=False)
-        self.container_cost_usd = (self.container_cost_usd or 0) + price
-        self.cost_usd = (self.cost_usd or 0) + price
-        if metrics := self.monitor.metrics:
-            model = self.monitor.config.models.get(self.selected or "")
-            metrics.cost.labels(
-                "generation", provider, self.selected or "", model.model if model else ""
-            ).inc(price)
 
     def finish(self, status: int, cancelled: bool = False) -> None:
         """Publish one final request outcome and emit a log of safe diagnostic fields."""
@@ -454,9 +351,6 @@ class Trace:
                     "fallbacks": self.fallbacks,
                     "prompt_hash": self.prompt_hash,
                     "usage": self.usage,
-                    "partial": self.partial,
-                    "cost_usd": self.cost_usd,
-                    "container_cost_usd": self.container_cost_usd,
                     "seconds": {
                         **timings,
                         "filtering": self.filtering,
