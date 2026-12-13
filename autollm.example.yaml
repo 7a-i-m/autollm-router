@@ -25,8 +25,12 @@ decision_model:
   provider: openai
   model: gpt-6-luna
 
-# Each entry pairs a provider's model ID with a fixed reasoning effort.
-# Names like "normal" are internal labels. Each description must say when to pick that model.
+# Only models listed here can answer requests. AutoLLM looks up their capabilities,
+# limits and prices in src/autollm_router/model_catalog.yaml by provider base_url
+# and exact model ID. For "lowcost", it looks up gpt-6-luna under https://api.openai.com/v1.
+# Without a match, only basic text Chat Completions qualify and cost is unknown.
+#
+# Each description tells the decision model when to pick that candidate.
 # The configured effort replaces the client's. Use null or omit it for the provider default.
 models:
   lowcost:

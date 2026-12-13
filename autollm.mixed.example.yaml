@@ -27,7 +27,9 @@ decision_model:
   provider: hosted
   model: gpt-6-luna
 
-# "remote" and "text" are internal names. Each provider refers to an entry above.
+# Only models listed here can answer requests. AutoLLM looks up their capabilities,
+# limits and prices in src/autollm_router/model_catalog.yaml by provider base_url
+# and exact model ID. "remote" and "text" are internal labels.
 # Each candidate needs a description of the tasks it handles best.
 models:
   remote:
@@ -36,8 +38,11 @@ models:
     reasoning_effort: none  # Request no reasoning regardless of the client's setting.
     description: Multi-step analysis, code review, and detailed explanations.
 
-  # Models absent from the catalog qualify only for basic text Chat Completions.
-  # Responses and tool calls need explicit capabilities in the catalog.
+  # AutoLLM looks up my-local-model under http://vllm:8000/v1. Without a match,
+  # only basic text Chat Completions qualify and cost is unknown.
+  # To enable Responses or tools, copy the bundled catalog and add your local
+  # URL, model ID and verified capabilities. Set AUTOLLM_CATALOG to the copy's
+  # path inside the router. This file replaces the entire bundled catalog.
   text:
     provider: local
     model: my-local-model  # Replace with the exact model ID served by your local API.
