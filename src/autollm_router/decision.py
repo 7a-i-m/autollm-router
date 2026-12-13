@@ -1,7 +1,12 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""One Decisions choice, with a separate projection of untrusted evidence."""
+"""Ask OpenAI Decisions to select one eligible configuration by name.
+
+Administrator policy and candidate descriptions go in the question. Client
+content goes in a separate, size-limited input so it cannot change the template
+or add choices. The original payload remains available for generation.
+"""
 
 import asyncio
 import hashlib
@@ -16,12 +21,15 @@ from .config import Config
 from .monitoring import Trace
 from .provider import Error, Provider, error_usage, read_limited
 
+# The text file is sent to the model after substitution. Keep developer comments here.
 TEMPLATE = Path(__file__).with_name("router_prompt.txt").read_text(encoding="utf-8")
-BUDGET = 8192 * 3  # Approximate UTF-8 bytes per token, independent of the generation payload.
+# Approximate 8,192 tokens at three UTF-8 bytes each without running a tokenizer.
+BUDGET = 8192 * 3
 DECISION_TIMEOUT = 2.0
 
 
 def prompt(config: Config, eligible: list[str]) -> str:
+    """Render the trusted routing instructions in the order of eligible YAML entries."""
     entries = []
     for name in eligible:
         model = config.models[name]
@@ -31,13 +39,18 @@ def prompt(config: Config, eligible: list[str]) -> str:
         if model.description and model.description.strip():
             lines.append("  Description: " + model.description)
         entries.append("\n".join(lines))
+    # One formatting pass keeps braces inside descriptions and policy text literal.
     return TEMPLATE.format(
         model_list="\n\n".join(entries), custom_prompt=config.custom_prompt.strip()
     ).rstrip()
 
 
 def evidence(payload: dict) -> str | None:
-    """Keep the latest task first. Only project text and allowlisted descriptors."""
+    """Build a bounded description of the task for the decision provider.
+
+    Spend the byte budget on the latest user message first, then instructions,
+    tools and recent history. Return None when only descriptors are available.
+    """
     messages = payload.get("messages", payload.get("input", []))
     if isinstance(messages, str):
         messages = [{"role": "user", "content": messages}]
@@ -47,14 +60,18 @@ def evidence(payload: dict) -> str | None:
     remaining = BUDGET
 
     def add(role: str, text: object, limit: int) -> None:
+        """Append one labeled snippet within its own byte limit and the shared budget."""
         nonlocal remaining
         if not isinstance(text, str) or not text.strip() or remaining < 16:
             return
+        # Slice characters before encoding to bound temporary allocations.
+        # The byte cut can split the final UTF-8 character, which decoding drops.
         snippet = (role + ": " + text[:limit] + "\n").encode()[: min(remaining, limit)]
         parts.append(snippet.decode(errors="ignore"))
         remaining -= len(snippet)
 
     def message(item: dict) -> None:
+        """Copy text and attachment types while omitting attachment bytes and URLs."""
         role = str(item.get("role", "input"))[:32]
         content = item.get("content", item.get("text"))
         if isinstance(content, list):
@@ -76,6 +93,8 @@ def evidence(payload: dict) -> str | None:
         if isinstance(tool, dict):
             add("tool", tool.get("type"), 80)
             if tool.get("type") == "function":
+                # Chat nests the function definition. Responses puts its fields
+                # on the tool itself. Other tools may contain private credentials.
                 fn = tool.get("function", tool)
                 if isinstance(fn, dict):
                     add("name", fn.get("name"), 128)
@@ -95,12 +114,14 @@ def evidence(payload: dict) -> str | None:
 
 
 def probabilities(answer: dict, eligible: list[str]) -> dict[str, float] | None:
+    """Keep valid per-choice probabilities for telemetry only."""
     result = {}
     values = answer.get("probabilities")
     if isinstance(values, list):
         for entry in values:
             if isinstance(entry, dict) and entry.get("value") in eligible:
                 value = entry.get("probability")
+                # Exact types exclude JSON booleans, which Python treats as integers.
                 if type(value) in (float, int) and 0 <= value <= 1:
                     result[entry["value"]] = value
     return result or None
@@ -109,6 +130,11 @@ def probabilities(answer: dict, eligible: list[str]) -> dict[str, float] | None:
 async def decide(
     provider: Provider, eligible: list[str], payload: dict, trace: Trace
 ) -> tuple[str | None, str]:
+    """Return the chosen name and an empty reason, or None and a fallback cause.
+
+    A timeout, missing context or invalid answer lets the router use its fallback
+    list. Explicit refusals and non-retryable client errors stop the request.
+    """
     data = evidence(payload)
     if not data:
         return None, "missing_context"
@@ -127,6 +153,7 @@ async def decide(
     selected = None
     usage = None
     try:
+        # The routing deadline covers both receiving headers and reading the body.
         async with asyncio.timeout(DECISION_TIMEOUT):
             response = await provider.send(
                 model.provider,
@@ -149,6 +176,8 @@ async def decide(
             if isinstance(answers, list):
                 if any(isinstance(a, dict) and a.get("type") == "refusal" for a in answers):
                     raise Error("Decision provider refused this request", 400)
+                # Require one unambiguous answer to our named question. Even a
+                # high-confidence answer cannot select an excluded configuration.
                 matches = [a for a in answers if isinstance(a, dict) and a.get("name") == "route"]
                 if (
                     len(matches) == 1

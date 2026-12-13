@@ -1,7 +1,12 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Request accounting and optional per-application Prometheus collectors."""
+"""Track routing outcomes, token usage and estimated cost across upstream attempts.
+
+Each client request gets a Trace. All traces share the application's Monitor
+so they can update the same metrics and avoid charging twice for a container.
+Disabling Prometheus leaves cost estimates and structured request logs enabled.
+"""
 
 from __future__ import annotations
 
@@ -26,7 +31,10 @@ LATENCY_BUCKETS = (0.005, 0.025, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300)
 
 
 class _Metrics:
+    """Group Prometheus collectors for request outcomes, timings and upstream usage."""
+
     def __init__(self, registry: CollectorRegistry) -> None:
+        """Register collectors in the app's own registry so separate apps stay isolated."""
         usage = ("phase", "provider", "configuration", "model")
         self.requests = Counter(
             "autollm_requests",
@@ -86,7 +94,10 @@ class _Metrics:
 
 
 class Monitor:
+    """Share accounting settings, optional metrics and recent container charges."""
+
     def __init__(self, config: Config, catalog: Catalog) -> None:
+        """Use the same provider and pricing definitions as the router."""
         self.config = config
         self.catalog = catalog
         self.registry = CollectorRegistry() if config.prometheus else None
@@ -94,20 +105,26 @@ class Monitor:
         self.sessions: OrderedDict[tuple[str, str], float] = OrderedDict()
 
     def active(self, delta: int) -> None:
+        """Adjust the count of occupied request slots, including open streams."""
         if self.metrics:
             self.metrics.active.inc(delta)
 
     def waiting(self, delta: int) -> None:
+        """Track requests entering or leaving the admission queue."""
         if self.metrics:
             self.metrics.waiting.inc(delta)
 
 
 def _count(value: object) -> bool:
+    """Check the token count range and reject booleans, which Python treats as integers."""
     return type(value) is int and 0 <= value < 2**63
 
 
 def _tokens(usage: object) -> dict[str, int] | None:
-    """Convert either OpenAI usage shape into disjoint billable token counts."""
+    """Normalize Responses and Chat Completions usage into distinct billing categories.
+
+    Return None when totals are missing or the reported breakdown is inconsistent.
+    """
     if not isinstance(usage, dict):
         return None
     inputs = usage.get("input_tokens", usage.get("prompt_tokens"))
@@ -127,6 +144,8 @@ def _tokens(usage: object) -> dict[str, int] | None:
     extended = lifetimes.get("ttl_12h_tokens", 0)
     if not all(_count(n) for n in (inputs, outputs, cached, writes, extended)):
         return None
+    # Input includes cache reads and writes. The 12-hour writes are a subset
+    # of all writes, so only the remainder gets the default 30-minute rate.
     if cached + writes > inputs or extended > writes:
         return None
     if lifetimes.get("ttl_30m_tokens", writes - extended) != writes - extended:
@@ -142,8 +161,10 @@ def _tokens(usage: object) -> dict[str, int] | None:
 
 
 def _cost(tokens: dict[str, int] | None, rates: dict[str, float] | None) -> float | None:
+    """Estimate USD for one attempt using catalog rates per million tokens."""
     if not tokens or not rates:
         return None
+    # Total input, including cached tokens, selects the rate tier for the whole request.
     inputs = sum(tokens.values()) - tokens["output"]
     threshold = rates.get("long_context_threshold")
     prefix = "long_" if threshold is not None and inputs > threshold else ""
@@ -151,6 +172,8 @@ def _cost(tokens: dict[str, int] | None, rates: dict[str, float] | None) -> floa
     for kind, count in tokens.items():
         if count:
             rate = rates.get(prefix + kind)
+            # A missing price for a used category makes this estimate unknown.
+            # An explicit zero rate is valid.
             if rate is None:
                 return None
             total += (count / 1_000_000) * rate
@@ -158,6 +181,7 @@ def _cost(tokens: dict[str, int] | None, rates: dict[str, float] | None) -> floa
 
 
 def _probability(value: object) -> float | None:
+    """Keep valid confidence and probability values for diagnostics."""
     # The range check also rejects infinities and NaN.
     if isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value <= 1:
         return float(value)
@@ -166,7 +190,11 @@ def _probability(value: object) -> float | None:
 
 @dataclass
 class Trace:
-    """One request, including all attempts. Only server-defined labels reach metrics."""
+    """Collect timings, decisions and charges until a client request ends.
+
+    A generation fallback can change ``selected`` while ``choice`` retains the
+    original decision. Each attempt keeps its own provider and token counts.
+    """
 
     monitor: Monitor
     endpoint: str
@@ -198,10 +226,12 @@ class Trace:
         confidence: object = None,
         probabilities: dict[str, float] | None = None,
     ) -> None:
+        """Count a decision attempt and associate confidence only with an eligible choice."""
         config = self.monitor.config
         if choice in config.models and choice not in self.excluded:
             self.choice = choice
             self.confidence = _probability(confidence)
+            # Cap the size of the probability breakdown written to the request log.
             if probabilities and len(probabilities) <= 64:
                 self.probabilities = {
                     name: score
@@ -219,12 +249,17 @@ class Trace:
                 metrics.confidence.labels(self.choice).observe(self.confidence)
 
     def fallback(self, cause: str) -> None:
+        """Preserve fallback causes in the order they occurred for this request."""
         self.fallbacks.append(cause)
         if metrics := self.monitor.metrics:
             metrics.fallbacks.labels(cause).inc()
 
     def record_usage(self, phase: str, usage: object, configuration: str | None = None) -> None:
-        """Call once per upstream attempt, including attempts with missing usage."""
+        """Account for one decision or generation attempt, even if usage is missing.
+
+        Pass the attempted configuration when it differs from the current selection.
+        Decision costs always belong to the configured decision model.
+        """
         config = self.monitor.config
         if phase == "decision":
             configuration = None
@@ -244,6 +279,7 @@ class Trace:
                 if _count(reported) and reported <= tokens["output"]:
                     reasoning = reported
         cost = _cost(tokens, self.monitor.catalog.prices(base, model.model, phase))
+        # Keep the subtotal of known charges even if another attempt cannot be priced.
         if cost is None:
             self.partial = True
         else:
@@ -295,6 +331,9 @@ class Trace:
         sessions = self.monitor.sessions
         key = (provider, container_id)
         now = monotonic()
+        # All entries have the same retention period, so the oldest expires first.
+        # This 24-hour window only controls duplicate accounting. The provider
+        # determines when the actual container expires.
         while sessions and next(iter(sessions.values())) <= now:
             sessions.popitem(last=False)
         if price is None or key in sessions:
@@ -311,11 +350,13 @@ class Trace:
             ).inc(price)
 
     def finish(self, status: int, cancelled: bool = False) -> None:
+        """Publish one final request outcome and emit a log of safe diagnostic fields."""
         config = self.monitor.config
         candidate = config.models.get(self.selected or "")
         provider = candidate.provider if candidate else self.provider
         model = candidate.model if candidate else None
         effort = candidate.reasoning_effort if candidate else None
+        # The provider can send an SSE failure after committing HTTP 200.
         result = "cancelled" if cancelled else "error" if status >= 400 or self.failed else "ok"
         timings = {
             "wait": self.wait,
@@ -340,7 +381,8 @@ class Trace:
             for name, seconds in timings.items():
                 if seconds is not None:
                     metrics.latencies[name].labels(self.endpoint).observe(seconds)
-        # Allow-list individual fields: never serialize the config, request or response.
+        # Keep the request ID in logs only. A metric label per request would
+        # create unbounded time series. Only serialize the fields listed here.
         logger.info(
             json.dumps(
                 {

@@ -1,7 +1,11 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Validated startup configuration. Secrets stay in the environment."""
+"""Load the administrator's routing policy and validate it before serving requests.
+
+The YAML names providers and candidate configurations. Credentials stay in
+the environment, and the separate catalog supplies known model constraints.
+"""
 
 from __future__ import annotations
 
@@ -27,6 +31,7 @@ class UniqueLoader(yaml.SafeLoader):
     """Extend safe_load to reject duplicates before PyYAML overwrites them."""
 
     def construct_mapping(self, node, deep=False):
+        """Check each mapping's keys while their YAML line numbers are available."""
         keys = set()
         for key, _ in node.value:
             name = self.construct_object(key, deep=deep)
@@ -39,12 +44,15 @@ class UniqueLoader(yaml.SafeLoader):
 
 
 class Settings(BaseModel):
+    """Shared validation rules for the routing config and the technical catalog."""
+
     model_config = ConfigDict(
         extra="forbid", strict=True, allow_inf_nan=False, hide_input_in_errors=True
     )
 
 
 def read_settings[T: Settings](path: Path, schema: type[T]) -> T:
+    """Parse a YAML file against its schema and report errors without echoing raw input."""
     try:
         data = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueLoader)
         return schema.model_validate(data)
@@ -59,6 +67,11 @@ def read_settings[T: Settings](path: Path, schema: type[T]) -> T:
 
 
 def normalize_url(value: str) -> str:
+    """Validate a provider base URL and return the matching catalog key.
+
+    Keep the API path, including any version prefix. The transport appends
+    relative endpoint paths to this same base.
+    """
     if any(c.isspace() or c in "?#\\" for c in value):
         raise ValueError("Invalid base URL, query and fragment are forbidden")
     try:
@@ -71,6 +84,7 @@ def normalize_url(value: str) -> str:
         host = url.raw_host.decode("ascii").removesuffix(".")
     except (ValueError, httpx.InvalidURL):
         raise ValueError("Expected an absolute HTTP(S) URL without credentials") from None
+    # Classify the configured host locally so startup never needs a DNS lookup.
     try:
         local = ip_address(host).is_private
     except ValueError:
@@ -88,6 +102,8 @@ def normalize_url(value: str) -> str:
 
 
 class Provider(Settings):
+    """One upstream account, identified by a base URL and an optional key variable."""
+
     base_url: str
     api_key_env: Annotated[str, Field(pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")] | None = None
 
@@ -96,22 +112,29 @@ class Provider(Settings):
     @field_validator("api_key_env")
     @classmethod
     def check_key_name(cls, value: str | None) -> str:
+        """Reject explicit null so a missing credential reference is intentional."""
         if value is None:
             raise ValueError("Omit api_key_env for an unauthenticated provider")
         return value
 
 
 class DecisionModel(Settings):
+    """Identify the single model that selects a candidate through Decisions."""
+
     provider: Name
     model: Name
 
 
 class Model(DecisionModel):
+    """A generation candidate with a fixed model, optional effort and routing description."""
+
     reasoning_effort: Name | None = None
     description: str = ""
 
 
 class Config(Settings):
+    """Define the virtual model, its candidate pool and the ordered fallback policy."""
+
     providers: dict[Name, Provider] = Field(min_length=1)
     decision_model: DecisionModel
     # A single Decisions choice question accepts at most 255 distinct alternatives.
@@ -123,6 +146,7 @@ class Config(Settings):
 
     @model_validator(mode="after")
     def validate_references(self) -> Config:
+        """Check provider and fallback names once all sections have been parsed."""
         for item in [self.decision_model, *self.models.values()]:
             if item.provider not in self.providers:
                 raise ValueError("Unknown provider reference")
@@ -132,6 +156,7 @@ class Config(Settings):
 
 
 def _secret(name: str) -> str:
+    """Read a required bearer token and identify invalid values by variable name only."""
     value = os.environ.get(name, "")
     if (
         not value
@@ -144,11 +169,14 @@ def _secret(name: str) -> str:
 
 
 def load_config(path: Path, catalog: Catalog) -> Config:
+    """Check the routing policy against the environment, catalog and bundled prompt."""
     config = read_settings(path, Config)
     service_key = _secret("AUTOLLM_API_KEY")
     for provider in config.providers.values():
         if provider.api_key_env and _secret(provider.api_key_env) == service_key:
             raise ValueError("Service and provider keys must be distinct")
+    # Custom servers can expose new models. Reject an effort only when the
+    # catalog lists supported values for this exact destination and model.
     for name, model in config.models.items():
         url = config.providers[model.provider].base_url
         known = catalog.lookup(url, model.model)

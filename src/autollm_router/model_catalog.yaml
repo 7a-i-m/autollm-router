@@ -1,7 +1,10 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Standard USD/1M tokens. Containers are USD per 20-minute session.
+# The router matches each model under its normalized API base URL.
+# Context limits and long-context thresholds are in tokens. Decision and
+# generation rates are standard-tier USD per million tokens. A missing price
+# means the rate is unknown. Use zero only for a known free category.
 # https://developers.openai.com/api/docs/pricing
 # https://developers.openai.com/api/docs/guides/decisions#pricing-and-availability
 # https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra
@@ -12,11 +15,15 @@
 as_of: "2026-12-13"
 destinations:
   https://api.openai.com/v1:
+    # Resource routes require destination-level support even when the model
+    # can generate responses. Container fees are USD per 20-minute session.
     operations: [files, containers, responses]
     container_prices: {1g: 0.03, 4g: 0.12, 16g: 0.48, 64g: 1.92}
     models:
       gpt-6-luna:
         endpoints: [chat/completions, responses]
+        # The & anchors define lists reused by the * aliases below. Keep
+        # features common to both endpoints separate from Responses-only tools.
         features: &features
           - vision
           - files
@@ -38,6 +45,9 @@ destinations:
           - mcp
           - tool_search
           - namespace
+        # "efforts" validates configured values at startup. Feature-specific
+        # lists narrow eligibility per request. [none] requires the literal
+        # API effort "none", while [] disables the feature at every effort.
         efforts: [none, low, medium, high, xhigh, max]
         chat_function_efforts: [none]
         sampling_efforts: [none]
@@ -49,6 +59,7 @@ destinations:
           cached_input: 0.01
           cache_write: 0.125
           cache_write_12h: 0.25
+          # Above this many input tokens, long_* rates apply to the whole request.
           long_context_threshold: 272000
           long_input: 0.20
           long_output: 0.75

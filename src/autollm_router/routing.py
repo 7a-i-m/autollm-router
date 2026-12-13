@@ -1,7 +1,11 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Eligibility, continuity and safe fallbacks for generation."""
+"""Choose a named configuration, then send the original API request through it.
+
+The diagnostic endpoint stops after `route`. Generation also calls `generate`
+with the same eligible names so a retry respects every original constraint.
+"""
 
 from time import monotonic
 
@@ -16,6 +20,11 @@ from .provider import Error, Provider, error_usage, read_limited
 
 
 def rewrite(payload: dict, endpoint: str, model: Model) -> dict:
+    """Apply the configured model and effort to a copy of the client's payload.
+
+    An absent effort lets the provider use its default, so any client override
+    must be removed. The string "none" is an explicit upstream setting.
+    """
     result = {**payload, "model": model.model}
     effort = model.reasoning_effort
     if endpoint == "chat/completions":
@@ -23,6 +32,8 @@ def rewrite(payload: dict, endpoint: str, model: Model) -> dict:
         if effort is not None:
             result["reasoning_effort"] = effort
     elif effort is not None or isinstance(payload.get("reasoning"), dict):
+        # Copy the nested object too. A fallback starts from the same original
+        # payload and must preserve sibling fields such as reasoning.summary.
         reasoning = dict(payload.get("reasoning") or {})
         reasoning.pop("effort", None)
         if effort is not None:
@@ -39,6 +50,12 @@ async def route(
     endpoint: str,
     trace: Trace,
 ) -> list[str]:
+    """Set `trace.selected` to the chosen name and return all eligible names.
+
+    The catalog checks technical compatibility. Affinity can narrow the choices
+    to a provider or a particular configuration. Only a choice between multiple
+    eligible configurations needs the decision model.
+    """
     config = provider.config
     if payload.get("model") != config.model_name:
         raise Error("Unknown virtual model", param="model")
@@ -59,6 +76,8 @@ async def route(
     if payload.get("tools") is not None and not isinstance(payload["tools"], list):
         raise Error("Expected a tools array", param="tools")
     started = monotonic()
+    # Resolve references first so unknown ownership fails before task text
+    # could be sent to the decision provider.
     owner = affinity.constraints(payload)
     excluded = catalog.exclusions(config, endpoint, payload)
     if owner:
@@ -79,6 +98,8 @@ async def route(
     else:
         choice, reason = await decide(provider, eligible, payload, trace)
         if choice is None:
+            # Honor the administrator's fallback order, which can differ from
+            # the order of options shown to the decision model.
             trace.fallback(reason)
             choice = next((n for n in config.fallback if n in eligible), None)
             if choice is None:
@@ -91,10 +112,16 @@ async def route(
 async def generate(
     provider: Provider, endpoint: str, payload: dict, eligible: list[str], trace: Trace
 ) -> httpx.Response:
+    """Open the generation response with at most one safe alternative attempt.
+
+    Once returned, the caller owns the response stream and must close it.
+    A failure during streaming can never trigger another generation here.
+    """
     config = provider.config
     name = trace.selected
     assert name is not None
     fallback = next((n for n in config.fallback if n in eligible and n != name), None)
+    # Standard token prices alone may miss tier adjustments or hosted tool fees.
     if payload.get("service_tier") not in (None, "auto", "default") or payload.get("background"):
         trace.partial = True
     for tool in payload.get("tools") or []:
@@ -110,6 +137,8 @@ async def generate(
                 model.provider, endpoint, payload=rewrite(payload, endpoint, model)
             )
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            # Connection setup failed before sending the request. Read or write
+            # failures are ambiguous because the provider may have started work.
             if not fallback:
                 raise
             cause = "generation_connect"
@@ -121,6 +150,8 @@ async def generate(
             finally:
                 await response.aclose()
             cause = "generation_429"
+        # Attribute any reported usage to the failed attempt before changing
+        # trace.selected. Clearing fallback prevents a third attempt.
         trace.record_usage("generation", usage)
         trace.fallback(cause)
         name, fallback = fallback, None

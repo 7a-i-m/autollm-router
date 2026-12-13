@@ -1,7 +1,11 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Pass bytes through. Observe bounded, complete JSON events on the side."""
+"""Relay native provider responses while tracking resource ownership and usage.
+
+JSON responses fit in a bounded buffer. Downloads and server-sent events (SSE)
+flow chunk by chunk, with a separate parser observing copies of SSE data.
+"""
 
 import json
 import re
@@ -23,7 +27,10 @@ class Events:
     """Incremental SSE observer supporting CR, LF and CRLF split at any byte."""
 
     def __init__(self, limit: int = 1 << 20):
+        """Allocate one stream's parser state and cap the bytes kept for each event."""
         self.limit = limit
+        # A transport chunk can split a UTF-8 character, a line or a whole event.
+        # Keep the unfinished line separate from the event's completed data lines.
         self.line = bytearray()
         self.data = bytearray()
         self.after_cr = False
@@ -31,16 +38,20 @@ class Events:
         self.nonempty = False
 
     def feed(self, chunk: bytes) -> Iterator[dict]:
+        """Yield complete JSON objects and carry partial SSE data into the next call."""
         start = 0
         for end in re.finditer(rb"[\r\n]", chunk):
             piece = chunk[start : end.start()]
             start = end.end()
+            # A CR already ended the line. Count the following LF as part of that
+            # same terminator even when the two bytes arrive in separate chunks.
             skip_lf = not piece and self.after_cr and end.group() == b"\n"
             self.after_cr = end.group() == b"\r"
             if skip_lf:
                 continue
             self.append(piece)
             if not self.nonempty:
+                # A blank line ends the event. Only now is the payload ready to parse.
                 if self.data and not self.skip:
                     try:
                         event = json.loads(self.data)
@@ -51,6 +62,7 @@ class Events:
                 self.data.clear()
                 self.skip = False
             elif not self.skip and self.line.startswith(b"data:"):
+                # SSE joins data fields with newlines and strips one optional space.
                 self.data.extend(self.line[5:].removeprefix(b" ") + b"\n")
             self.line.clear()
             self.nonempty = False
@@ -59,7 +71,9 @@ class Events:
             self.append(chunk[start:])
 
     def append(self, piece: bytes) -> None:
+        """Buffer part of a line, skipping the rest of the event if it exceeds the limit."""
         if piece:
+            # Even a discarded line with content must count as nonempty.
             self.nonempty = True
             if len(self.data) + len(self.line) + len(piece) > self.limit:
                 self.skip = True
@@ -68,6 +82,8 @@ class Events:
 
 
 def headers(response: httpx.Response) -> dict[str, str]:
+    """Keep useful end-to-end headers for the decoded response body."""
+    # HTTPX may decompress the body. Starlette handles framing and length.
     allowed = {
         "content-type",
         "content-disposition",
@@ -81,6 +97,7 @@ def headers(response: httpx.Response) -> dict[str, str]:
         "last-modified",
         "expires",
     }
+    # Connection can identify additional headers that apply only to this HTTP hop.
     connection = {v.strip().lower() for v in response.headers.get("connection", "").split(",")}
     return {
         k: v
@@ -90,7 +107,8 @@ def headers(response: httpx.Response) -> dict[str, str]:
 
 
 def has_output(event: dict) -> bool:
-    """Skip SSE comments, metadata and role-only deltas when measuring TTFT."""
+    """Recognize the first output delta for the time-to-first-token measurement."""
+    # Responses names each delta event. Chat Completions nests deltas under choices.
     kind = event.get("type")
     if isinstance(kind, str) and kind.endswith(".delta") and event.get("delta"):
         return True
@@ -114,10 +132,12 @@ async def relay(
     trace: Trace,
     send: Send,
 ) -> None:
+    """Send the upstream result in its native format and account for this attempt."""
     status = response.status_code
     if response.is_redirect:
         raise Error("Provider redirect refused", 502)
     outgoing = headers(response)
+    # A downloaded file can itself contain SSE or JSON. Treat its bytes as opaque.
     binary = request.scope["route"].path.endswith("/content")
     events = (
         Events()
@@ -128,6 +148,7 @@ async def relay(
     usage = None
 
     def observe(data: dict) -> None:
+        """Learn resource IDs and detect failures even inside an HTTP 200 stream."""
         nonlocal usage
         if generation:
             assert trace.provider
@@ -137,18 +158,21 @@ async def relay(
                 trace.failed = True
             if isinstance(frame, dict) and frame.get("status") == "failed":
                 trace.failed = True
+            # Usage can recur in cumulative snapshots. Charge the last report once.
             if isinstance(frame, dict) and frame.get("usage") is not None:
                 usage = frame["usage"]
         else:
             observe_resource(request, data, affinity, trace)
 
     async def chunks():
+        """Observe each chunk before delivery so cited files are immediately usable."""
         async for chunk in response.aiter_bytes():
             if events:
                 for event in events.feed(chunk):
                     if generation and trace.ttft is None and has_output(event):
                         trace.ttft = monotonic() - trace.started
                     observe(event)
+            # Starlette awaits the client write before requesting the next chunk.
             yield chunk
 
     try:

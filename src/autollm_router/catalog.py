@@ -1,7 +1,11 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Technical compatibility checks only. The catalog never creates routing candidates."""
+"""Check candidate compatibility and look up prices for usage accounting.
+
+Only the administrator's configuration supplies candidates. The catalog
+describes what each destination can serve and what it charges.
+"""
 
 from __future__ import annotations
 
@@ -36,6 +40,8 @@ class Prices(Settings):
 
 
 class Capabilities(Settings):
+    """Describe one model's supported requests, token limits and rates at one destination."""
+
     endpoints: list[Endpoint] = Field(min_length=1)
     features: list[Name] = Field(default_factory=list)
     responses_features: list[Name] = Field(default_factory=list)
@@ -52,6 +58,7 @@ class Capabilities(Settings):
 
     @model_validator(mode="after")
     def validate_limits(self) -> Capabilities:
+        """Check each declared token cap against the shared context window."""
         for limit in (self.max_input, self.max_output):
             if self.context and limit and limit > self.context:
                 raise ValueError("A token limit exceeds the context window")
@@ -59,32 +66,40 @@ class Capabilities(Settings):
 
 
 class Destination(Settings):
+    """Group models with the resource operations and container rates at one API base URL."""
+
     operations: list[Literal["files", "containers", "responses"]] = Field(default_factory=list)
     models: dict[Name, Capabilities]
     container_prices: dict[Name, Price] | None = None
 
 
 class Catalog(Settings):
+    """Index provider metadata by URL so different hosts can reuse a model ID safely."""
+
     as_of: date | None = Field(default=None, strict=False)
     destinations: dict[str, Destination]
 
     @field_validator("destinations")
     @classmethod
     def normalize_destinations(cls, values: dict[str, Destination]) -> dict[str, Destination]:
+        """Apply the same URL rules as the provider registry and reject key collisions."""
         normalized = {normalize_url(url): entry for url, entry in values.items()}
         if len(normalized) != len(values):
             raise ValueError("Duplicate destination after normalization")
         return normalized
 
     def lookup(self, base_url: str, model: str) -> Capabilities | None:
+        """Find an exact model at a normalized base URL, or return None if unknown."""
         destination = self.destinations.get(base_url)
         return destination.models.get(model) if destination else None
 
     def supports(self, base_url: str, operation: str) -> bool:
+        """Require an explicit declaration before forwarding a resource operation."""
         destination = self.destinations.get(base_url)
         return destination is not None and operation in destination.operations
 
     def prices(self, base_url: str, model: str, phase: str) -> dict[str, float] | None:
+        """Return the known decision or generation rates, preserving explicit zero prices."""
         metadata = self.lookup(base_url, model)
         if not metadata:
             return None
@@ -92,11 +107,18 @@ class Catalog(Settings):
         return prices.model_dump(exclude_none=True) if prices else None
 
     def container_prices(self, base_url: str) -> dict[str, float] | None:
+        """Look up session prices by container memory size for this destination."""
         destination = self.destinations.get(base_url)
         return destination.container_prices if destination else None
 
     def exclusions(self, config: Config, endpoint: str, payload: dict) -> dict[str, str]:
+        """Map each incompatible candidate name to its first technical exclusion reason.
+
+        The router also checks who owns referenced resources before offering
+        the remaining choices to the decision model.
+        """
         required, estimated_input = _requirements(payload, endpoint)
+        # Reserve the largest explicit output budget across both API dialects.
         output = max(
             (
                 n
@@ -113,6 +135,8 @@ class Catalog(Settings):
         excluded = {}
         for name, model in config.models.items():
             url = config.providers[model.provider].base_url
+            # Unknown models can try ordinary text chat. Advanced features
+            # need catalog evidence even when a candidate specifies an effort.
             cap = self.lookup(url, model.model) or _BASIC_CHAT
             effort = model.reasoning_effort
             missing = required.difference(cap.features)
@@ -123,6 +147,8 @@ class Catalog(Settings):
             elif missing:
                 # Includes provider-native tool names. Never log a client-supplied name.
                 excluded[name] = "unsupported " + min(missing & _COMMON, default="tool")
+            # A hosted interpreter also needs the container API and a
+            # compatible effort on the selected generation model.
             elif "code_interpreter" in required and (
                 endpoint != "responses"
                 or not self.supports(url, "containers")
@@ -149,6 +175,7 @@ class Catalog(Settings):
 
 
 def load_catalog(path: Path | None = None) -> Catalog:
+    """Load the bundled catalog or replace it entirely with the specified file."""
     return read_settings(path or Path(__file__).with_name("model_catalog.yaml"), Catalog)
 
 
@@ -157,10 +184,12 @@ _COMMON = {"vision", "function", "files", "code_interpreter", "state", "structur
 
 
 def _allowed(efforts: list[str] | None, effort: str | None) -> bool:
+    """Check effort eligibility. A missing list allows all values and an empty list blocks all."""
     return efforts is None or effort in efforts
 
 
 def _objects(value: object):
+    """Yield object entries from an optional list of tools, messages or content parts."""
     if isinstance(value, list):
         for item in value:
             if isinstance(item, dict):
@@ -168,7 +197,7 @@ def _objects(value: object):
 
 
 def _requirements(payload: dict, endpoint: str) -> tuple[set[str], int]:
-    """Inspect protocol fields, never arbitrary user metadata or JSON schema keys.
+    """Return required features and an input token estimate for the native endpoint.
 
     Budget one token per UTF-8 byte of visible text and tool definitions. Opaque
     files, prior server state and image costs are left to the upstream tokenizer.
@@ -177,6 +206,7 @@ def _requirements(payload: dict, endpoint: str) -> tuple[set[str], int]:
     size = 0
 
     def text(value: object):
+        """Count string bytes here and leave structured content for the part traversal."""
         nonlocal size
         if isinstance(value, str):
             size += len(value.encode("utf-8", errors="replace"))
@@ -200,6 +230,8 @@ def _requirements(payload: dict, endpoint: str) -> tuple[set[str], int]:
         reasoning.get("summary") or reasoning.get("generate_summary")
     ):
         required.add("summary")
+    # Count schemas as input, but never interpret their user-defined property
+    # names as protocol fields that could change routing.
     for key in ("tools", "functions", "response_format", "text"):
         if key in payload:
             text(json.dumps(payload[key], ensure_ascii=False, separators=(",", ":")))
@@ -237,6 +269,8 @@ def _requirements(payload: dict, endpoint: str) -> tuple[set[str], int]:
             required.add("code_interpreter")
         for key in ("content", "arguments", "output", "text"):
             text(message.get(key))
+        # A file or image can appear directly in Responses input, inside a
+        # message, or in a tool result. Count the top-level text only once.
         for part in chain(
             [message], _objects(message.get("content")), _objects(message.get("output"))
         ):

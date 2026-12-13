@@ -1,7 +1,13 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Short-lived account and agent-turn ownership. No conversation content."""
+"""Keep follow-up requests on the account that owns their remote state.
+
+The response relay records IDs as the provider returns them. Before the next
+request is routed, `constraints` resolves its references into a single owner.
+For example, a file upload fixes the provider, while a tool result also needs
+the model configuration that issued the call.
+"""
 
 from collections import OrderedDict
 from collections.abc import Iterator
@@ -16,12 +22,24 @@ from .provider import Error
 
 @dataclass(frozen=True)
 class Owner:
+    """Describe where a resource can be used.
+
+    `provider` identifies a configured account. A `configuration` pins the
+    model and effort for an ongoing turn. A container file also records its
+    `parent` container so a download must match both IDs.
+    """
+
     provider: str
     configuration: str | None = None
     parent: str | None = None
 
 
 def objects(value: object, fields: tuple[str, ...]) -> Iterator[dict]:
+    """Walk lists and selected protocol fields using an explicit stack.
+
+    Each caller chooses the fields that can contain references. An `id` inside
+    arbitrary user metadata or a function's JSON schema has no routing meaning.
+    """
     stack = [value]
     while stack:
         node = stack.pop()
@@ -33,27 +51,40 @@ def objects(value: object, fields: tuple[str, ...]) -> Iterator[dict]:
 
 
 def digest(value: str) -> str:
+    """Identify repeated encrypted reasoning without caching the encrypted payload."""
     return sha256(value.encode()).hexdigest()
 
 
 class Affinity:
+    """Bound the ownership records shared by requests in one proxy process.
+
+    Keys include the resource kind because upstream ID namespaces can overlap.
+    Each value holds an expiry time and an owner, or an ambiguous owner marker.
+    The cache is local to the service key and disappears on restart.
+    """
+
     def __init__(self, capacity: int = 50_000, ttl: int = 86_400):
+        """Limit the record count and lifetime in seconds since the last observation."""
         self.entries: OrderedDict[tuple[str, str], tuple[float, Owner | None]] = OrderedDict()
         self.capacity = capacity
         self.ttl = ttl
 
     def add(self, kind: str, key: object, owner: Owner) -> None:
+        """Record a bounded upstream ID, refreshing its age when seen again."""
         if not isinstance(key, str) or not 0 < len(key) <= 512:
             return
         now = monotonic()
+        # Reinserting at the end makes the oldest observation the first to evict.
         existing = self.entries.pop((kind, key), None)
-        # Do not resolve an upstream ID collision by choosing the last writer.
+        # If two accounts return the same ID, later requests cannot tell which
+        # one the client meant. Keep None even if one account repeats the ID.
         collision = existing and existing[0] > now and existing[1] != owner
         self.entries[kind, key] = (now + self.ttl, None if collision else owner)
         if len(self.entries) > self.capacity:
             self.entries.popitem(last=False)
 
     def get(self, kind: str, key: Any, parent: str | None = None) -> Owner:
+        """Require a live, unambiguous owner and the correct parent for a file."""
         if isinstance(key, str) and (record := self.entries.get((kind, key))):
             expires, owner = record
             if expires > monotonic() and owner and owner.parent == parent:
@@ -61,10 +92,15 @@ class Affinity:
         raise Error(f"Unknown, expired or ambiguous {kind} ownership")
 
     def discard(self, kind: str, key: str) -> None:
+        """Forget a resource after the provider confirms deletion or expiration."""
         self.entries.pop((kind, key), None)
 
     def constraints(self, payload: dict) -> Owner | None:
-        """Resolve remote state before any provider, including Decisions, sees evidence."""
+        """Combine the request's ownership requirements before calling Decisions.
+
+        Return None for a portable request. Unknown references or conflicting
+        owners raise an error before any payload can reach the wrong account.
+        """
         owners: set[Owner] = set()
         if (previous := payload.get("previous_response_id")) is not None:
             owners.add(self.get("response", previous))
@@ -99,6 +135,8 @@ class Affinity:
             if isinstance(encrypted, str):
                 owners.add(self.get("encrypted state", digest(encrypted)))
             container = node.get("container_id")
+            # Code Interpreter accepts a string to reuse a container. The object
+            # form requests automatic creation and may contain input file IDs.
             if isinstance(node.get("container"), str):
                 container = node["container"]
             if container is not None:
@@ -124,7 +162,8 @@ class Affinity:
                     owners.add(self.get("item", item["id"]))
                 if item.get("call_id"):
                     owners.add(self.get("call", item["call_id"]))
-        # A complete, textual Chat history becomes portable at the next user turn.
+        # Only Chat tool calls since the latest user message pin the current
+        # turn. File and encrypted-state constraints above still apply to history.
         messages = payload.get("messages", [])
         if not isinstance(messages, list):
             raise Error("Expected a messages array", param="messages")
@@ -142,6 +181,8 @@ class Affinity:
                 if isinstance(call, dict):
                     owners.add(self.get("call", call.get("id")))
 
+        # A provider-only constraint can coexist with a specific configuration
+        # on that account. Each file has already passed its own parent check.
         providers = {owner.provider for owner in owners}
         pins = {owner.configuration for owner in owners if owner.configuration}
         if len(providers) > 1 or len(pins) > 1:
@@ -149,9 +190,15 @@ class Affinity:
         return Owner(providers.pop(), next(iter(pins), None)) if providers else None
 
     def observe(self, data: dict, provider: str, trace: Trace) -> None:
-        """Only inspect protocol fields, never arbitrary model text, JSON or metadata."""
+        """Learn ownership from a JSON response or one complete SSE event.
+
+        The relay calls this before forwarding bytes so a client can download
+        a cited file while the rest of the response is still streaming.
+        """
         account = Owner(provider)
         pin = Owner(provider, trace.selected)
+        # Responses events can wrap the full response or carry just an item,
+        # a delta or a citation. Capture references from either shape.
         response = data.get("response", data)
         if isinstance(response, dict):
             if trace.endpoint in ("responses", "response_resource"):
@@ -178,6 +225,8 @@ class Affinity:
             if node is not response and node is not data:
                 self.add("item", node.get("id"), pin)
             self.add("item", node.get("item_id"), pin)
+            # Responses uses call_id for tool results. Chat Completions uses
+            # the id of a function in the assistant's tool_calls list.
             self.add("call", node.get("call_id"), pin)
             if typ == "function" or ("function" in node and "id" in node):
                 self.add("call", node.get("id"), pin)

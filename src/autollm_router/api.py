@@ -1,7 +1,11 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Authenticated FastAPI routes with admission spanning the full ASGI response."""
+"""Expose the virtual model, generation endpoints and approved resource operations.
+
+FastAPI matches each route and checks credentials. ProxyResponse then owns the
+ASGI exchange so admission and disconnect handling cover the entire stream.
+"""
 
 import asyncio
 import hmac
@@ -29,7 +33,10 @@ WAIT_TIMEOUT = 10.0
 
 
 class Service:
+    """Share provider connections, resource ownership and capacity across one app."""
+
     def __init__(self, config: Config, catalog: Catalog):
+        """Set up process-local state. The app lifespan supplies the HTTP clients."""
         self.config = config
         self.catalog = catalog
         self.monitor = Monitor(config, catalog)
@@ -40,11 +47,14 @@ class Service:
         self.provider: Provider
 
     def authorized(self, request: Request) -> bool:
+        """Compare the client's bearer token against the router's own service key."""
         scheme, _, key = request.headers.get("authorization", "").partition(" ")
         return scheme.lower() == "bearer" and hmac.compare_digest(key.encode(), self.token)
 
     @asynccontextmanager
     async def admit(self, trace: Trace):
+        """Bound the wait for capacity and hold one slot until dispatch exits."""
+        # The semaphore caps active requests. A separate count bounds its waiters.
         if self.slots.locked() and self.waiting >= 100:
             raise Error("Queue full", 429)
         self.waiting += 1
@@ -55,6 +65,7 @@ class Service:
         except TimeoutError:
             raise Error("Queue timeout", 429) from None
         finally:
+            # Cancellation while queued must also free a place in the waiting line.
             self.waiting -= 1
             self.monitor.waiting(-1)
             trace.wait = monotonic() - trace.started
@@ -66,6 +77,7 @@ class Service:
             self.monitor.active(-1)
 
     async def dispatch(self, request: Request, trace: Trace, send: Send) -> None:
+        """Answer locally, route a generation, or contact the owner of a resource."""
         endpoint = trace.endpoint
         if endpoint == "models":
             result = {
@@ -84,6 +96,7 @@ class Service:
         generation = endpoint in ("route", "responses", "chat/completions")
         if generation:
             payload = await read_json(request)
+            # The diagnostic route accepts either native body and stops after selection.
             target = (
                 ("chat/completions" if "messages" in payload else "responses")
                 if endpoint == "route"
@@ -115,6 +128,8 @@ class Service:
                 await response.aclose()
         finally:
             trace.upstream = monotonic() - started
+            # A transport failure can happen before relay sees any response.
+            # Record missing usage only if the final attempt has no entry yet.
             if (
                 generation
                 and trace.selected
@@ -130,10 +145,14 @@ class ProxyResponse(Response):
     """Watch disconnects even while waiting for Decisions or upstream headers."""
 
     def __init__(self, service: Service):
+        """Defer upstream work until FastAPI hands us the ASGI receive and send channels."""
         super().__init__()
         self.service = service
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Run one exchange and finish its trace on success, failure or cancellation."""
+        # Body chunks and disconnects arrive on the same channel. A single reader
+        # separates them, with room for one queued chunk to limit upload read-ahead.
         queue: asyncio.Queue[Message] = asyncio.Queue(1)
         request = Request(scope, queue.get)
         trace = Trace(self.service.monitor, scope["route"].name)
@@ -141,6 +160,7 @@ class ProxyResponse(Response):
         completed = cancelled = False
 
         async def forward(message: Message):
+            """Track when headers commit the HTTP status and when the body ends."""
             nonlocal status, completed
             if message["type"] == "http.response.start":
                 status = message["status"]
@@ -149,6 +169,7 @@ class ProxyResponse(Response):
             await send(message)
 
         async def listen():
+            """Feed Starlette the request body and exit when the client disconnects."""
             while True:
                 message = await receive()
                 if message["type"] == "http.disconnect":
@@ -156,15 +177,19 @@ class ProxyResponse(Response):
                 await queue.put(message)
 
         async def process():
+            """Keep the slot through the last client write and upstream cleanup."""
             async with self.service.admit(trace):
                 await self.service.dispatch(request, trace, forward)
 
         async def run():
+            """Race dispatch against disconnection, then await both tasks' cleanup."""
             nonlocal cancelled
             reader = asyncio.create_task(listen())
             work = asyncio.create_task(process())
             try:
                 await asyncio.wait((reader, work), return_when=asyncio.FIRST_COMPLETED)
+                # Some servers report disconnect as soon as the final body is sent.
+                # Let a completed exchange finish its accounting in that case.
                 if reader.done() and not completed and not work.done():
                     cancelled = True
                     return
@@ -196,16 +221,19 @@ class ProxyResponse(Response):
             cancelled = True
             raise
         finally:
+            # A disconnect before headers has no HTTP status. Use 499 in the trace.
             trace.finish(status or (499 if cancelled else 500), cancelled)
 
 
 def create_app(
     config: Config, catalog: Catalog, transport: httpx.AsyncBaseTransport | None = None
 ) -> FastAPI:
+    """Build an independent router instance, optionally using a test HTTP transport."""
     service = Service(config, catalog)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        """Open the shared connection pools at startup and close both at shutdown."""
         # Long-lived streams must not compete with the two-second routing deadline.
         async with pool(transport, 80) as client, pool(transport, 20) as decisions:
             service.provider = Provider(config, client, decisions)
@@ -216,17 +244,20 @@ def create_app(
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
+        """Give unsupported routes and methods the same error shape as the proxy."""
         return Error("Unsupported endpoint or method", exc.status_code).response()
 
     @app.get("/health")
     @app.get("/ready")
     async def health():
+        """Report local startup success without spending provider quota."""
         return {"status": "ok"}
 
     if config.prometheus:
 
         @app.get("/metrics")
         async def metrics(request: Request):
+            """Serve this app's Prometheus registry to authenticated scrapers."""
             if not service.authorized(request):
                 return Error("Invalid service key", 401).response()
             assert service.monitor.registry is not None
@@ -235,10 +266,12 @@ def create_app(
             )
 
     async def handle(request: Request) -> Response:
+        """Reject unauthorized callers before reading the body or taking a slot."""
         if not service.authorized(request):
             return Error("Invalid service key", 401).response()
         return ProxyResponse(service)
 
+    # Route names drive dispatch and keep resource IDs out of metric labels.
     for endpoint in ["models", "chat/completions", "responses", "route"]:
         app.add_api_route(
             "/v1/" + endpoint,
