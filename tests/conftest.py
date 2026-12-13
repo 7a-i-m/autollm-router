@@ -12,6 +12,11 @@ from autollm_router.api import create_app
 from autollm_router.catalog import load_catalog
 from autollm_router.config import load_config
 
+SINGLE = {
+    "models": {"one": {"provider": "a", "model": "gpt-6-luna", "description": "Short answers."}},
+    "fallback": ["one"],
+}
+
 
 @pytest.fixture
 def service(tmp_path, monkeypatch):
@@ -32,10 +37,19 @@ def service(tmp_path, monkeypatch):
                 "provider": "a",
                 "model": "gpt-6-luna",
                 "reasoning_effort": "none",
-                "description": "Default {safe}",
+                "description": "Short answers {safe}",
             },
-            "two": {"provider": "b", "model": "gpt-6.2-sol", "reasoning_effort": "medium"},
-            "other": {"provider": "local", "model": "unknown"},
+            "two": {
+                "provider": "b",
+                "model": "gpt-6.2-sol",
+                "reasoning_effort": "medium",
+                "description": "Multi-step analysis.",
+            },
+            "other": {
+                "provider": "local",
+                "model": "unknown",
+                "description": "Local text edits.",
+            },
         },
         "fallback": ["two", "other"],
     }

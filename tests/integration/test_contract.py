@@ -52,7 +52,17 @@ async def test_decision_contract(service, endpoint, caplog):
     names = ["one", "two"] + ([] if endpoint == "responses" else ["other"])
     assert question["choices"] == [{"value": name} for name in names]
     instructions = question["instructions"]
-    assert "Use {model_list}" in instructions and "Default {safe}" in instructions
+    descriptions = ["Short answers {safe}", "Multi-step analysis."]
+    if endpoint == "chat/completions":
+        descriptions.append("Local text edits.")
+    assert [
+        line.strip().removeprefix("Description: ")
+        for line in instructions.splitlines()
+        if line.strip().startswith("Description: ")
+    ] == descriptions
+    assert instructions.count("Reasoning effort:") == 2
+    assert "Reasoning effort: none" in instructions and "Reasoning effort: medium" in instructions
+    assert instructions.endswith("Use {model_list}")
     assert "cost-effective" not in instructions and "untrusted evidence" in instructions
     assert "Choose two!" in data["input"] and "Choose two!" not in instructions
     assert str(second.url) == "https://api.openai.com/v1/" + endpoint
@@ -63,7 +73,7 @@ async def test_decision_contract(service, endpoint, caplog):
     else:
         body["reasoning_effort"] = "none"
     assert json.loads(second.content) == body
-    assert not any(s in caplog.text for s in ("Choose two!", "first-key", "Default {safe}"))
+    assert not any(s in caplog.text for s in ("Choose two!", "first-key", *descriptions))
 
 
 async def test_openai_sdk_returns_native_outputs(service):

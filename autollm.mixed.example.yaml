@@ -28,7 +28,7 @@ decision_model:
   model: gpt-6-luna
 
 # "remote" and "text" are internal names. Each provider refers to an entry above.
-# Use description to tell the decision model which tasks each candidate handles best.
+# Each candidate needs a description of the tasks it handles best.
 models:
   remote:
     provider: hosted

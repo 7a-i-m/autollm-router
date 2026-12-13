@@ -17,13 +17,17 @@ from .evaluate import Case, evaluate, summary
 
 async def test_evaluation(monkeypatch):
     monkeypatch.setenv("AUTOLLM_API_KEY", "test-service")
-    fixed = ["cheap", "standard", "advanced"]
+    descriptions = {"cheap": "Simple edits.", "standard": "Code review.", "advanced": "Proofs."}
+    fixed = list(descriptions)
     base = "https://synthetic.test/v1"
     config = Config.model_validate(
         {
             "providers": {"sim": {"base_url": base}},
             "decision_model": {"provider": "sim", "model": "cheap"},
-            "models": {n: {"provider": "sim", "model": n} for n in fixed},
+            "models": {
+                n: {"provider": "sim", "model": n, "description": text}
+                for n, text in descriptions.items()
+            },
             "fallback": fixed,
         }
     )
@@ -104,7 +108,7 @@ async def test_grade_only_completed_messages(monkeypatch, status):
         {
             "providers": {"sim": {"base_url": "https://api.openai.com/v1"}},
             "decision_model": model,
-            "models": {"only": model},
+            "models": {"only": {**model, "description": "Arithmetic."}},
             "fallback": ["only"],
         }
     )

@@ -18,7 +18,15 @@ from urllib.parse import urlsplit
 
 import httpx
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 if TYPE_CHECKING:
     from .catalog import Catalog
@@ -62,7 +70,12 @@ def read_settings[T: Settings](path: Path, schema: type[T]) -> T:
     except ValidationError as exc:
         error = exc.errors(include_input=False, include_context=False, include_url=False)[0]
         # A catalog mapping key can itself be an invalid URL with embedded credentials.
-        location = str(error["loc"][0]) if error["loc"] else "root"
+        loc = error["loc"]
+        if len(loc) == 3 and loc[0] == "models" and loc[2] == "description":
+            raise ValueError(
+                f"Invalid {path.name} at models.{loc[1]}.description: expected nonblank text"
+            ) from None
+        location = str(loc[0]) if loc else "root"
         raise ValueError(f"Invalid {path.name} at {location}: {error['msg']}") from None
 
 
@@ -126,10 +139,10 @@ class DecisionModel(Settings):
 
 
 class Model(DecisionModel):
-    """A generation candidate with a fixed model, optional effort and routing description."""
+    """A generation candidate with a required routing description and optional effort."""
 
+    description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     reasoning_effort: Name | None = None
-    description: str = ""
 
 
 class Config(Settings):

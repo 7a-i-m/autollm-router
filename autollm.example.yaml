@@ -26,7 +26,7 @@ decision_model:
   model: gpt-6-luna
 
 # Each entry pairs a provider's model ID with a fixed reasoning effort.
-# Names like "normal" are internal labels. Use description to explain when to pick each one.
+# Names like "normal" are internal labels. Each description must say when to pick that model.
 # The configured effort replaces the client's. Use null or omit it for the provider default.
 models:
   lowcost:

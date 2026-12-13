@@ -8,11 +8,8 @@ import logging
 
 import httpx
 import pytest
+from conftest import SINGLE
 
-SINGLE = {
-    "models": {"one": {"provider": "a", "model": "gpt-6-luna"}},
-    "fallback": ["one"],
-}
 REQUEST = {"model": "auto", "input": "Count the letters."}
 FINAL = {"id": "resp_a", "status": "completed", "usage": {"input_tokens": 30, "output_tokens": 5}}
 

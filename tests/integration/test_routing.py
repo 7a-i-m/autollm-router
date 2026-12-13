@@ -296,7 +296,14 @@ async def test_single_local_candidate_removes_effort_and_keeps_logs_without_metr
             200, json={"model": "local", "usage": {"prompt_tokens": 2, "completion_tokens": 3}}
         )
 
-    models = {"minimal": {"provider": "local", "model": "local", "reasoning_effort": None}}
+    models = {
+        "minimal": {
+            "provider": "local",
+            "model": "local",
+            "reasoning_effort": None,
+            "description": "Routine chat.",
+        }
+    }
     async with service(handle, models=models, fallback=["minimal"], prometheus=False) as client:
         assert (await client.get("/metrics")).status_code == 404
         response = await client.post(
@@ -323,7 +330,7 @@ async def test_absent_effort_preserves_other_reasoning_fields(service):
         requests.append(json.loads(request.content))
         return httpx.Response(200, json={"model": "gpt-6.2-sol"})
 
-    models = {"normal": {"provider": "a", "model": "gpt-6.2-sol"}}
+    models = {"normal": {"provider": "a", "model": "gpt-6.2-sol", "description": "Poetry."}}
     reasoning = {"summary": "auto", "mode": "standard"}
     async with service(handle, models=models, fallback=["normal"]) as client:
         result = await client.post(

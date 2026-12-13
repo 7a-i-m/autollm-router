@@ -70,36 +70,75 @@ Chat usage, include `"stream_options":{"include_usage":true}`.
 
 ## Configure routing
 
-For complete configurations, see [OpenAI](autollm.example.yaml) and
-[OpenAI + local Chat](autollm.mixed.example.yaml).
-The [routing prompt](src/autollm_router/router_prompt.txt) starts with fixed
-selection rules, then lists eligible models and their `description` values.
-`custom_prompt` comes last. These instructions only guide model selection.
-
-This minimal `autollm.yaml` has one candidate, so it skips
-[OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions).
+Clients request `auto`. Each entry under `models` in `autollm.yaml` is a
+candidate. **Every candidate requires a nonblank `description`**, even if
+there is only one. You can list the same model with different reasoning efforts.
 
 ```yaml
 providers:
   openai: {base_url: https://api.openai.com/v1, api_key_env: OPENAI_API_KEY}
 decision_model: {provider: openai, model: gpt-6-luna}
 models:
-  hosted: {provider: openai, model: gpt-6-luna, reasoning_effort: low}
-fallback: [hosted]
+  quick:
+    provider: openai
+    model: gpt-6-luna
+    reasoning_effort: none
+    description: Extract a stated fact or rephrase a short passage.
+  reasoned:
+    provider: openai
+    model: gpt-6-luna
+    reasoning_effort: low
+    description: Compare conflicting figures or calculate a result across several steps.
+fallback: [reasoned, quick]
 ```
 
-- **Providers** identify accounts. Include the API path in each URL. Use HTTPS
-  for remote servers. Omit `api_key_env` for an unauthenticated local server.
-  The decision provider must support `POST /decisions`.
-- **Models** pair a provider and model ID with an optional fixed effort.
-  Use `description` to say which tasks suit each model. Names imply no ranking.
-- **Effort** replaces the client's `reasoning_effort` (Chat) or `reasoning.effort`
-  (Responses). Omitted or null removes the override. `none` is an explicit API
-  value. Only model and effort change.
-- **Fallback** lists candidates in order. A timeout or invalid choice triggers
-  the first eligible fallback. A refusal stops the request. Generation can
-  retry once if the connection fails before sending or the provider returns
-  HTTP 429. Streams are never replayed.
+See the annotated [OpenAI](autollm.example.yaml) and
+[OpenAI + local Chat](autollm.mixed.example.yaml) examples. Each provider
+identifies an account. Include the API path in its URL, use HTTPS for remote
+servers and omit `api_key_env` for an unauthenticated local server.
+
+### How a request is routed
+
+1. **Filter.** AutoLLM checks the endpoint, tools, input types, context limits
+   and ownership of referenced resources. Zero matches return HTTP 400.
+   One match goes straight to generation.
+2. **Choose.** With several matches, AutoLLM makes one paid
+   [Decisions](https://developers.openai.com/api/docs/guides/decisions) call
+   to `POST /decisions`. The `decision_model` compares the task with the
+   descriptions and your routing policy, then returns one eligible name.
+   Confidence is diagnostic only.
+3. **Generate.** The selected name fixes the provider, model and effort.
+   AutoLLM replaces the client's model and effort, leaving the rest of the
+   request intact. An omitted or null effort uses the provider default.
+   `none` explicitly requests no reasoning.
+
+If task text is missing, Decisions times out or the choice is invalid, AutoLLM
+uses the first eligible entry in `fallback`. An explicit refusal stops the
+request. Generation can retry once on a connection failure before sending or
+an HTTP 429. Streams are never replayed.
+
+### Write descriptions that distinguish the choices
+
+Describe the task and what makes it hard. In the example, “What total is
+printed on this invoice?” fits `quick`. “Recalculate the total after discounts
+and tax” fits `reasoned`. Names and YAML order carry no built-in ranking.
+
+The [routing prompt](src/autollm_router/router_prompt.txt) starts with fixed
+selection rules. AutoLLM then lists eligible entries in YAML order, including
+the effort when set. Here is the entry for `quick`.
+
+```text
+- quick:
+  Provider: openai
+  Model: gpt-6-luna
+  Reasoning effort: none
+  Description: Extract a stated fact or rephrase a short passage.
+```
+
+AutoLLM uses your wording. The catalog adds no descriptions or prices to the
+prompt. Shared preferences in `custom_prompt` come last. The latest user
+message, recent history, tool details and attachment types go in a separate
+`input` field. Routing instructions never enter the generation prompt.
 
 ### Optional settings
 

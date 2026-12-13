@@ -36,8 +36,7 @@ def prompt(config: Config, eligible: list[str]) -> str:
         lines = [f"- {name}:", f"  Provider: {model.provider}", f"  Model: {model.model}"]
         if model.reasoning_effort:
             lines.append("  Reasoning effort: " + model.reasoning_effort)
-        if model.description and model.description.strip():
-            lines.append("  Description: " + model.description)
+        lines.append("  Description: " + model.description)
         entries.append("\n".join(lines))
     # One formatting pass keeps braces inside descriptions and policy text literal.
     return TEMPLATE.format(

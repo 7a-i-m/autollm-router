@@ -107,7 +107,10 @@ def configuration(directory: Path, servers: dict[str, str]) -> dict[str, str]:
     config = {
         "providers": {n: {"base_url": f"{url}/v1"} for n, url in servers.items()},
         "decision_model": {"provider": "alpha", "model": "judge"},
-        "models": {n: {"provider": n, "model": f"{n}-model"} for n in servers},
+        "models": {
+            n: {"provider": n, "model": f"{n}-model", "description": f"Requests prefixed by {n}-"}
+            for n in servers
+        },
         "fallback": list(servers),
     }
     catalog = {

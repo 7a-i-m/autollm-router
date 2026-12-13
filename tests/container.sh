@@ -16,7 +16,7 @@ providers:
   remote: {base_url: https://api.openai.com/v1, api_key_env: TEST_PROVIDER}
 decision_model: {provider: remote, model: gpt-6-luna}
 models:
-  simple: {provider: remote, model: gpt-6-luna}
+  simple: {provider: remote, model: gpt-6-luna, description: Short answers.}
 fallback: [simple]
 YAML
 chmod 644 "$tmp/autollm.yaml"

@@ -23,7 +23,7 @@ def make_monitor(*, enabled: bool = True) -> Monitor:
             "decision_model": {"provider": "primary", "model": "gpt-6-luna"},
             "models": {
                 "a": {"provider": "primary", "model": "gpt-6.2-sol", "description": "private text"},
-                "b": {"provider": "private", "model": "gpt-6.2-sol"},
+                "b": {"provider": "private", "model": "gpt-6.2-sol", "description": "Local chat."},
             },
             "fallback": ["a"],
             "custom_prompt": "private policy",

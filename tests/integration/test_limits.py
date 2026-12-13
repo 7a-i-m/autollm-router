@@ -9,16 +9,12 @@ import re
 
 import httpx
 import pytest
-from conftest import choice
+from conftest import SINGLE, choice
 from fastapi import FastAPI
 from starlette.types import Message
 
 from autollm_router import api
 
-SINGLE = {
-    "models": {"one": {"provider": "a", "model": "gpt-6-luna"}},
-    "fallback": ["one"],
-}
 BODY = {"model": "auto", "input": "hello"}
 
 

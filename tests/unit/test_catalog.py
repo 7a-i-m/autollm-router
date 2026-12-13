@@ -15,8 +15,8 @@ providers:
   local: {base_url: http://vllm:8000/v1/}
 decision_model: {provider: local, model: judge}
 models:
-  first: {provider: local, model: custom}
-  second: {provider: local, model: custom, reasoning_effort: high}
+  first: {provider: local, model: custom, description: Short edits.}
+  second: {provider: local, model: custom, reasoning_effort: high, description: Code review.}
 fallback: [second]
 """
 
@@ -76,7 +76,6 @@ def test_invalid_settings(change, minimal, catalog):
     "item",
     [
         "provider: local, model: x, reasoning_effort: [high, low]",
-        "provider: local, model: x, description: false",
         "provider: local, model: x, api_key: secret",
         "provider: wrong, model: x",
         "provider: local, model: ' '",
@@ -84,8 +83,26 @@ def test_invalid_settings(change, minimal, catalog):
     ],
 )
 def test_invalid_entries(item, minimal, catalog):
-    minimal.write_text(MINIMAL.replace("provider: local, model: custom}", item + "}"))
+    minimal.write_text(MINIMAL.replace("provider: local, model: custom,", item + ",", 1))
     with pytest.raises(ValueError):
+        load_config(minimal, catalog)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"description": None},
+        {"description": False},
+        {"description": ""},
+        {"description": " \t\n"},
+    ],
+)
+def test_description_required_even_for_one_candidate(fields, minimal, catalog):
+    data = yaml.safe_load(MINIMAL)
+    data["models"] = {"second": {"provider": "local", "model": "custom", **fields}}
+    minimal.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError, match=r"models\.second\.description: expected nonblank text"):
         load_config(minimal, catalog)
 
 
@@ -103,10 +120,11 @@ def test_duplicate_names_and_illegal_yaml(minimal, catalog):
 
 def test_choice_limit():
     data = yaml.safe_load(MINIMAL)
-    data["models"] = {f"item-{n}": {"provider": "local", "model": "x"} for n in range(255)}
+    candidate = data["models"]["first"]
+    data["models"] = {f"item-{n}": candidate for n in range(255)}
     data["fallback"] = ["item-0"]
     assert len(Config.model_validate(data).models) == 255
-    data["models"]["last"] = {"provider": "local", "model": "y"}
+    data["models"]["last"] = candidate
     with pytest.raises(ValueError):
         Config.model_validate(data)
 
