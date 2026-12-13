@@ -144,3 +144,34 @@ async def test_interpreter_explicit_container(interpreter):
     containers.add(cid)
     listing = await client.get(f"containers/{cid}/files")
     assert listing.is_success and listing.json()["data"]
+
+
+async def test_short_expiry(interpreter):
+    """Wait for an explicitly short expiry, without polling or refreshing the session."""
+    import asyncio
+
+    client, fid, containers = interpreter
+    response = await client.post(
+        "containers",
+        json={
+            "name": "autollm-expiration",
+            "file_ids": [fid],
+            "expires_after": {"anchor": "last_active_at", "minutes": 1},
+        },
+    )
+    assert response.is_success
+    cid = response.json()["id"]
+    containers.add(cid)
+    await asyncio.sleep(90)
+    result = await client.post(
+        "responses",
+        json={
+            "model": "auto",
+            "store": False,
+            "input": "Use Python to print 1.",
+            "tools": [{"type": "code_interpreter", "container": cid}],
+            "tool_choice": {"type": "code_interpreter"},
+            "max_output_tokens": 128,
+        },
+    )
+    assert result.status_code in (400, 404, 410) and "error" in result.json()
