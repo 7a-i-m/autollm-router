@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 324" width="920" height="324" role="img" aria-labelledby="title desc">
+  <!-- SPDX-FileCopyrightText: 2026 AutoLLM Router contributors -->
+  <!-- SPDX-License-Identifier: GPL-3.0-only -->
+  <title id="title">Which model answered each group of questions?</title>
+  <desc id="desc">Requests by model across both rounds, including fallbacks, in the order Luna, Terra and Sol.
+    Easy 60, 0 and 0. Intermediate 74, 6 and 0. Advanced 4, 29 and 27. All questions 138, 35 and 27.</desc>
+  <style>
+    text { font: 18px system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #41566b }
+    .label, .number text { fill: #10283d; font-weight: 600 }
+    .heading { font-size: 24px; font-weight: 700 }
+    .number text { text-anchor: middle; font-size: 20px }
+    .total text { font-weight: 750 }
+    .paper { fill: #f6f9fc; stroke: #dce5ec }
+    .rule { stroke: #ccd9e3 }
+    .luna { fill: #087964 }
+    .terra { fill: #5157bd }
+    .sol { fill: #b44a19 }
+    @media (prefers-color-scheme: dark) {
+      .paper { fill: #101c2a; stroke: #2a3b4b }
+      .rule { stroke: #3b5266 }
+      text { fill: #c1d0dd }
+      .label, .number text { fill: #f2f7fb }
+      .luna { fill: #53e4c0 }
+      .terra { fill: #b3b6ff }
+      .sol { fill: #ffad78 }
+    }
+  </style>
+  <defs>
+    <circle id="l" r="4.6" class="luna"/>
+    <rect id="t" x="-4.4" y="-4.4" width="8.8" height="8.8" rx="1" class="terra"/>
+    <path id="s" d="M0-5.4 5.4 0 0 5.4-5.4 0Z" class="sol"/>
+    <g id="l5"><use href="#l"/><use href="#l" x="11"/><use href="#l" x="22"/><use href="#l" x="33"/><use href="#l" x="44"/></g>
+    <g id="t5"><use href="#t"/><use href="#t" x="11"/><use href="#t" x="22"/><use href="#t" x="33"/><use href="#t" x="44"/></g>
+    <g id="s5"><use href="#s"/><use href="#s" x="11"/><use href="#s" x="22"/><use href="#s" x="33"/><use href="#s" x="44"/></g>
+  </defs>
+
+  <rect x="1" y="1" width="918" height="322" rx="18" class="paper"/>
+  <text x="26" y="42" class="label heading">Models used by difficulty</text>
+  <text x="894" y="41" text-anchor="end">One mark per request</text>
+  <g transform="translate(0 85)">
+    <text x="26">Difficulty</text>
+    <text x="184">Round 1 above round 2</text>
+    <use href="#l" transform="translate(659 -6) scale(1.5)"/><text x="673" class="label">Luna</text>
+    <use href="#t" transform="translate(748 -6) scale(1.5)"/><text x="762" class="label">Terra</text>
+    <use href="#s" transform="translate(841 -6) scale(1.5)"/><text x="855" class="label">Sol</text>
+  </g>
+  <path d="M26 101H894 M26 255H894" class="rule"/>
+
+  <!-- Marks are grouped in fives. -->
+  <g transform="translate(0 130)">
+    <text x="26" y="6" class="label">Easy</text>
+    <g transform="translate(188 -7)">
+      <use href="#l5"/><use href="#l5" x="57"/>
+      <use href="#l5" x="114"/><use href="#l5" x="171"/>
+      <use href="#l5" x="228"/><use href="#l5" x="285"/>
+    </g>
+    <g transform="translate(188 7)">
+      <use href="#l5"/><use href="#l5" x="57"/>
+      <use href="#l5" x="114"/><use href="#l5" x="171"/>
+      <use href="#l5" x="228"/><use href="#l5" x="285"/>
+    </g>
+    <g class="number"><text x="686" y="7">60</text><text x="777" y="7">0</text><text x="863" y="7">0</text></g>
+  </g>
+  <g transform="translate(0 178)">
+    <text x="26" y="6" class="label">Intermediate</text>
+    <g transform="translate(188 -7)">
+      <use href="#l5"/><use href="#l5" x="57"/>
+      <use href="#l5" x="114"/><use href="#l5" x="171"/>
+      <use href="#l5" x="228"/><use href="#l5" x="285"/>
+      <use href="#l5" x="342"/><use href="#l" x="399"/><use href="#l" x="410"/><use href="#t" x="421"/><use href="#t" x="432"/><use href="#t" x="443"/>
+    </g>
+    <g transform="translate(188 7)">
+      <use href="#l5"/><use href="#l5" x="57"/>
+      <use href="#l5" x="114"/><use href="#l5" x="171"/>
+      <use href="#l5" x="228"/><use href="#l5" x="285"/>
+      <use href="#l5" x="342"/><use href="#l" x="399"/><use href="#l" x="410"/><use href="#t" x="421"/><use href="#t" x="432"/><use href="#t" x="443"/>
+    </g>
+    <g class="number"><text x="686" y="7">74</text><text x="777" y="7">6</text><text x="863" y="7">0</text></g>
+  </g>
+  <g transform="translate(0 226)">
+    <text x="26" y="6" class="label">Advanced</text>
+    <g transform="translate(188 -7)">
+      <use href="#l" x="0"/><use href="#l" x="11"/><use href="#t" x="22"/><use href="#t" x="33"/><use href="#t" x="44"/><use href="#t5" x="57"/>
+      <use href="#t5" x="114"/><use href="#t" x="171"/><use href="#t" x="182"/><use href="#s" x="193"/><use href="#s" x="204"/><use href="#s" x="215"/>
+      <use href="#s5" x="228"/><use href="#s5" x="285"/>
+    </g>
+    <g transform="translate(188 7)">
+      <use href="#l" x="0"/><use href="#l" x="11"/><use href="#t" x="22"/><use href="#t" x="33"/><use href="#t" x="44"/><use href="#t5" x="57"/>
+      <use href="#t5" x="114"/><use href="#t" x="171"/><use href="#s" x="182"/><use href="#s" x="193"/><use href="#s" x="204"/><use href="#s" x="215"/>
+      <use href="#s5" x="228"/><use href="#s5" x="285"/>
+    </g>
+    <g class="number"><text x="686" y="7">4</text><text x="777" y="7">29</text><text x="863" y="7">27</text></g>
+  </g>
+  <g class="total" transform="translate(0 294)">
+    <text x="26" class="label">All requests</text>
+    <text x="184">200 across both rounds</text>
+    <g class="number"><text x="686">138</text><text x="777">35</text><text x="863">27</text></g>
+  </g>
+</svg>

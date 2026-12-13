@@ -7,11 +7,13 @@ model_name: auto  # The only model name clients can request.
 prometheus: true  # Expose /metrics with AUTOLLM_API_KEY. Set false to disable collection.
 
 # This policy follows the fixed routing rules and eligible model descriptions.
-# It guides selection only. Omit custom_prompt for the default shown below
-# or set custom_prompt: "" to clear the policy.
+# It guides selection only. Omit custom_prompt to use the built-in policy
+# or set custom_prompt: "" to clear it.
 custom_prompt: >-
-  Prefer the most cost-effective configuration without significantly
-  compromising response quality.
+  Select the least expensive configuration likely to answer correctly.
+  Prefer lowcost for routine tasks, including multiple straightforward
+  operations. Escalate when the task presents a meaningful risk of
+  reasoning errors that a more capable configuration could reduce.
 
 # Each provider names one account. Reuse its name in the provider fields below.
 providers:
@@ -42,21 +44,30 @@ models:
     model: gpt-6-luna
     reasoning_effort: none  # Explicitly request no reasoning.
     # service_tier: flex  # For work that can wait.
-    description: Short answers, simple rewrites, and fact extraction.
+    description: >-
+      Routine tasks with a clear and predictable solution, including
+      extraction, translation, rewriting, straightforward calculations
+      and simple multi-step operations following explicit instructions.
 
   normal:
     provider: openai
     model: gpt-6.2-sol
     reasoning_effort: medium
     # service_tier: fast
-    description: Drafting reports, writing code, and comparing several sources.
+    description: >-
+      Tasks requiring careful reasoning across dependent steps,
+      reconciling conflicting information, handling exceptions,
+      tracking changing state or interpreting multiple constraints.
 
   premium:
     provider: openai
     model: gpt-6.2-astra
     reasoning_effort: high
     # service_tier: ultrafast
-    description: Difficult proofs, complex debugging, and planning under competing constraints.
+    description: >-
+      Problems that require finding a strategy, exploring alternatives,
+      resolving interacting constraints or checking subtle edge cases.
+      Examples include optimization, proofs and complex debugging.
 
 # On a decision timeout or invalid choice, use the first eligible name in order.
 # An explicit refusal stops the request. "premium" can be selected but is never a fallback.

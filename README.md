@@ -7,7 +7,7 @@ Use `auto` for OpenAI-compatible Chat Completions and Responses. AutoLLM chooses
 a model configuration for each request and relays the reply with the actual model ID.
 
 [Quick start](#quick-start) · [Design](docs/architecture.md) ·
-[Tests](docs/validation.md) · [Original spec (historical)](docs/AutoLLM-SPEC-v1.5.md)
+[Routing benchmark](docs/benchmark.md) · [Original spec (historical)](docs/AutoLLM-SPEC-v1.5.md)
 
 [![AutoLLM filters by capabilities and ownership. One match goes directly to the provider, multiple matches use OpenAI Decisions, and no matches return HTTP 400. Resource requests bypass selection.](docs/routing.svg)](docs/routing.svg)
 
@@ -179,6 +179,15 @@ the effort and tier when set. Here is the entry for `quick`.
 AutoLLM uses your wording. Shared preferences in `custom_prompt` come last.
 The latest user message, recent history, tool details and attachment types go
 in a separate `input` field. Routing instructions never enter the generation prompt.
+
+### Routing benchmark
+
+We asked 100 questions twice using a [three-model configuration](tests/evaluation/luna-terra-sol.yaml).
+AutoLLM answered **190 of 200** requests correctly. Sol alone answered 198.
+Routing took **0.79 seconds longer** on average. On the 199 requests with
+complete pricing data, routing cost an estimated **13.9% less** than Sol.
+The [benchmark report](docs/benchmark.md) shows which tasks went to Luna,
+Terra and Sol and how caching affected savings.
 
 ### Optional settings
 

@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
+# SPDX-License-Identifier: GPL-3.0-only
+
+providers:
+  openai: {base_url: https://api.openai.com/v1, api_key_env: OPENAI_API_KEY}
+
+decision_model: {provider: openai, model: gpt-6-luna}
+
+custom_prompt: >-
+  Select the least expensive configuration likely to answer
+  correctly. Prefer quick for routine tasks, including multiple
+  straightforward operations. Escalate when the task presents a
+  meaningful risk of reasoning errors that a more capable
+  configuration could reduce.
+
+models:
+  quick:
+    provider: openai
+    model: gpt-6-luna
+    reasoning_effort: low
+    description: >-
+      Routine tasks with a clear and predictable solution, including
+      extraction, translation, rewriting, straightforward calculations
+      and simple multi-step operations following explicit instructions.
+  default:
+    provider: openai
+    model: gpt-6.1-terra
+    reasoning_effort: medium
+    description: >-
+      Tasks requiring careful reasoning across dependent steps,
+      reconciling conflicting information, handling exceptions,
+      tracking changing state or interpreting multiple constraints.
+  advanced:
+    provider: openai
+    model: gpt-6.2-sol
+    reasoning_effort: medium
+    description: >-
+      Problems that require finding a strategy, exploring alternatives,
+      resolving interacting constraints or checking subtle edge cases.
+      Examples include optimization, proofs and complex debugging.
+
+fallback: [default]

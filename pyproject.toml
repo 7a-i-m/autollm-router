@@ -3,7 +3,7 @@
 
 [project]
 name = "autollm-router"
-version = "0.1.0"
+version = "0.1.1"
 description = "Route OpenAI-compatible requests to named model configurations"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -44,7 +44,7 @@ source-include = [
     "autollm.example.yaml", "autollm.mixed.example.yaml", ".env.example",
     "uv.lock", "REUSE.toml",
     "Dockerfile", ".dockerignore", "compose.yaml", ".pre-commit-config.yaml",
-    ".github/workflows/ci.yml", "docs/*.md", "docs/*.svg",
+    ".github/workflows/ci.yml", "docs/*.md", "docs/*.svg", "docs/benchmark.csv",
     "tests/**/*.py", "tests/**/*.md", "tests/**/*.yaml", "tests/container.sh",
 ]
 

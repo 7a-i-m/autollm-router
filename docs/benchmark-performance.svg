@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 312" width="920" height="312" role="img" aria-labelledby="title desc">
+  <!-- SPDX-FileCopyrightText: 2026 AutoLLM Router contributors -->
+  <!-- SPDX-License-Identifier: GPL-3.0-only -->
+  <title id="title">Response time and estimated cost for the same question mix</title>
+  <desc id="desc">Mean time for all requests. Cost per 1,000 requests in USD from 199 fully priced pairs.
+    Luna 2.91 seconds and $0.215, Terra 3.95 seconds and $1.472, Sol 2.40 seconds and $1.534, AutoLLM 3.19 seconds and $1.320.
+    AutoLLM includes selection and generation.</desc>
+  <style>
+    text { font: 18px system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #41566b }
+    .label, .values text { font-weight: 600; fill: #10283d }
+    .heading { font-size: 22px; font-weight: 700 }
+    .values text { text-anchor: end }
+    .paper { fill: #f6f9fc; stroke: #dce5ec }
+    .highlight { fill: #e4ecf5 }
+    .grid { fill: none; stroke: #ccd9e3 }
+    .luna { fill: #087964 }
+    .terra { fill: #5157bd }
+    .sol { fill: #b44a19 }
+    .auto { fill: #173956 }
+    @media (prefers-color-scheme: dark) {
+      .paper { fill: #101c2a; stroke: #2a3b4b }
+      .highlight { fill: #1e344a }
+      .grid { stroke: #3b5266 }
+      text { fill: #c1d0dd }
+      .label, .values text { fill: #f2f7fb }
+      .luna { fill: #53e4c0 }
+      .terra { fill: #b3b6ff }
+      .sol { fill: #ffad78 }
+      .auto { fill: #cae3fb }
+    }
+  </style>
+  <rect x="1" y="1" width="918" height="310" rx="18" class="paper"/>
+  <text x="154" y="41" class="label heading">Mean response time</text>
+  <text x="537" y="41" class="label heading">Estimated cost per 1,000</text>
+  <rect x="12" y="239" width="896" height="56" rx="9" class="highlight"/>
+  <g text-anchor="middle">
+    <text x="154" y="77">0 s</text><text x="284" y="77">2.5 s</text><text x="414" y="77">5 s</text>
+    <text x="537" y="77">$0</text><text x="667" y="77">$1</text><text x="797" y="77">$2</text>
+  </g>
+  <path class="grid" d="M154 88V288 M284 88V288 M414 88V288 M537 88V288 M667 88V288 M797 88V288"/>
+
+  <!-- Each axis spans 260 units. -->
+  <g transform="translate(0 111)">
+    <text class="label" x="26" y="6">Luna</text>
+    <rect class="luna" x="154" y="-11" width="151.446" height="22" rx="4"/>
+    <rect class="luna" x="537" y="-11" width="27.938" height="22" rx="4"/>
+    <g class="values"><text x="492" y="6">2.91 s</text><text x="894" y="6">$0.215</text></g>
+  </g>
+  <g transform="translate(0 163)">
+    <text class="label" x="26" y="6">Terra</text>
+    <rect class="terra" x="154" y="-11" width="205.494" height="22" rx="4"/>
+    <rect class="terra" x="537" y="-11" width="191.345" height="22" rx="4"/>
+    <g class="values"><text x="492" y="6">3.95 s</text><text x="894" y="6">$1.472</text></g>
+  </g>
+  <g transform="translate(0 215)">
+    <text class="label" x="26" y="6">Sol</text>
+    <rect class="sol" x="154" y="-11" width="124.621" height="22" rx="4"/>
+    <rect class="sol" x="537" y="-11" width="199.364" height="22" rx="4"/>
+    <g class="values"><text x="492" y="6">2.40 s</text><text x="894" y="6">$1.534</text></g>
+  </g>
+  <g transform="translate(0 267)">
+    <text class="label" x="26" y="6">AutoLLM</text>
+    <rect class="auto" x="154" y="-11" width="165.793" height="22" rx="4"/>
+    <rect class="auto" x="537" y="-11" width="171.601" height="22" rx="4"/>
+    <g class="values"><text x="492" y="6">3.19 s</text><text x="894" y="6">$1.320</text></g>
+  </g>
+</svg>
