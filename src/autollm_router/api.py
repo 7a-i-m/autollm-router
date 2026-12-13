@@ -118,6 +118,8 @@ class Service:
         try:
             if generation:
                 response = await generate(self.provider, endpoint, payload, eligible, trace)
+                # Retries are over. Release inline files and images before the stream opens.
+                del payload
             else:
                 response = await resource(
                     request, self.provider, self.catalog, self.affinity, trace
@@ -169,40 +171,36 @@ class ProxyResponse(Response):
             await send(message)
 
         async def listen():
-            """Feed Starlette the request body and exit when the client disconnects."""
-            while True:
-                message = await receive()
-                if message["type"] == "http.disconnect":
-                    return
-                await queue.put(message)
+            """Feed Starlette the body and cancel work as soon as a disconnect arrives."""
+            nonlocal cancelled
+            try:
+                while True:
+                    message = await receive()
+                    if message["type"] == "http.disconnect":
+                        return
+                    await queue.put(message)
+                    del message
+            finally:
+                # Cancel before a task woken by the final body chunk can start
+                # generation. A disconnect after the last write is normal.
+                if not completed and not work.done():
+                    cancelled = True
+                    work.cancel()
 
         async def process():
             """Keep the slot through the last client write and upstream cleanup."""
             async with self.service.admit(trace):
                 await self.service.dispatch(request, trace, forward)
 
-        async def run():
-            """Race dispatch against disconnection, then await both tasks' cleanup."""
-            nonlocal cancelled
-            reader = asyncio.create_task(listen())
-            work = asyncio.create_task(process())
-            try:
-                await asyncio.wait((reader, work), return_when=asyncio.FIRST_COMPLETED)
-                # Some servers report disconnect as soon as the final body is sent.
-                # Let a completed exchange finish its accounting in that case.
-                if reader.done() and not completed and not work.done():
-                    cancelled = True
-                    return
-                await work
-            finally:
-                reader.cancel()
-                work.cancel()
-                await asyncio.gather(reader, work, return_exceptions=True)
-
+        work = asyncio.create_task(process())
+        reader = asyncio.create_task(listen())
         try:
             failure = None
             try:
-                await run()
+                await work
+            except asyncio.CancelledError:
+                if not cancelled:
+                    raise
             except Error as exc:
                 failure = exc
             except httpx.TimeoutException:
@@ -221,6 +219,8 @@ class ProxyResponse(Response):
             cancelled = True
             raise
         finally:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
             # A disconnect before headers has no HTTP status. Use 499 in the trace.
             trace.finish(status or (499 if cancelled else 500), cancelled)
 

@@ -35,6 +35,19 @@ def _slots(client: httpx.AsyncClient) -> tuple[float, float]:
     return sample("autollm_active_requests"), sample("autollm_waiting_requests")
 
 
+def _scope(request: httpx.Request) -> dict:
+    return {
+        "type": "http",
+        "http_version": "1.1",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "scheme": "http",
+        "method": request.method,
+        "path": request.url.path,
+        "query_string": b"",
+        "headers": [(name.lower(), value) for name, value in request.headers.raw],
+    }
+
+
 @pytest.mark.parametrize("expire", [False, True], ids=["queue-full", "wait-timeout"])
 async def test_admission_and_recovery(service, monkeypatch, expire):
     unblock = asyncio.Event()
@@ -94,6 +107,50 @@ async def test_admission_and_recovery(service, monkeypatch, expire):
         assert (await client.post("/v1/responses", json=BODY)).is_success
 
 
+@pytest.mark.parametrize("receive_error", [False, True], ids=["disconnect", "read-error"])
+async def test_queued_disconnect_never_starts_generation(service, receive_error):
+    saturated = asyncio.Event()
+    release = asyncio.Event()
+    last_chunk = asyncio.Event()
+    calls = 0
+
+    async def handle(request):
+        nonlocal calls
+        calls += 1
+        if calls == 100:
+            saturated.set()
+        await release.wait()
+        return httpx.Response(200, json={"output": []})
+
+    async with service(handle, **SINGLE) as client:
+        request = client.build_request("POST", "/v1/responses", json=BODY)
+        chunks = iter([(request.content[:12], True), (request.content[12:], False)])
+
+        async def receive():
+            if last_chunk.is_set():
+                if receive_error:
+                    raise ConnectionResetError
+                return {"type": "http.disconnect"}
+            chunk, more = next(chunks)
+            if not more:
+                last_chunk.set()
+            return {"type": "http.request", "body": chunk, "more_body": more}
+
+        async def send(message):
+            pytest.fail("Sent a reply to a disconnected client")
+
+        async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+            for _ in range(100):
+                group.create_task(client.post("/v1/responses", json=BODY))
+            await saturated.wait()
+            group.create_task(_app(client)(_scope(request), receive, send))
+            # The listener has read both chunks but its queue holds only one.
+            await last_chunk.wait()
+            release.set()
+        assert calls == 100
+        assert _slots(client) == (0, 0)
+
+
 class PausedStream(httpx.AsyncByteStream):
     """Pause upstream after a fragmented prefix until the test releases the tail."""
 
@@ -145,16 +202,6 @@ async def test_disconnect_cancels_upstream(service, before_headers):
     async with service(handle, **SINGLE) as client:
         app = _app(client)
         request = client.build_request("POST", "/v1/responses", json={**BODY, "stream": True})
-        scope = {
-            "type": "http",
-            "http_version": "1.1",
-            "asgi": {"version": "3.0", "spec_version": "2.3"},
-            "scheme": "http",
-            "method": request.method,
-            "path": request.url.path,
-            "query_string": b"",
-            "headers": [(name.lower(), value) for name, value in request.headers.raw],
-        }
         messages.put_nowait({"type": "http.request", "body": request.content, "more_body": False})
         received = bytearray()
 
@@ -165,7 +212,7 @@ async def test_disconnect_cancels_upstream(service, before_headers):
                     messages.put_nowait({"type": "http.disconnect"})
 
         async with asyncio.timeout(3):
-            await app(scope, messages.get, send)
+            await app(_scope(request), messages.get, send)
         assert calls == 1
         assert interrupted if before_headers else stream.closed
         assert received == (b"" if before_headers else stream.first)

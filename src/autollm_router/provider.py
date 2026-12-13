@@ -66,6 +66,16 @@ async def upload(request: Request, limit: int = MAX_UPLOAD) -> AsyncIterator[byt
         yield chunk
 
 
+def _encode(payload: dict) -> bytes:
+    """Use the same strict JSON encoding for input validation and upstream requests."""
+    return json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+async def _once(data: bytes) -> AsyncIterator[bytes]:
+    """Release the encoded body once sent, even if the transport retains the stream."""
+    yield data
+
+
 async def read_json(request: Request) -> dict[str, Any]:
     """Read a bounded JSON object while preserving provider-specific fields."""
     buf = bytearray()
@@ -75,7 +85,7 @@ async def read_json(request: Request) -> dict[str, Any]:
         value = json.loads(buf)
         if isinstance(value, dict):
             # Reject non-finite floats, invalid surrogates and excessively deep trees.
-            json.dumps(value, allow_nan=False, ensure_ascii=False).encode()
+            _encode(value)
             return value
     except (ValueError, RecursionError):
         pass
@@ -163,9 +173,19 @@ class Provider:
         # The configured base already includes the provider's API prefix, such as /v1.
         base = self.config.providers[provider].base_url.rstrip("/")
         url = httpx.URL(f"{base}/{path}").copy_with(query=query or None)
-        request = httpx.Request(method, url, headers=headers, json=payload, content=body)
+        if payload is not None:
+            data = _encode(payload)
+            headers["content-type"] = "application/json"
+            headers["content-length"] = str(len(data))
+            body = _once(data)
+            del data
+        request = httpx.Request(method, url, headers=headers, content=body)
         client = self.decisions if path == "decisions" else self.client
-        return await client.send(request, stream=True)
+        response = await client.send(request, stream=True)
+        # Some transports cache the consumed body on the request. Only its
+        # method and URL are needed for HTTPX errors during response streaming.
+        response.request = httpx.Request(method, url)
+        return response
 
     def redact_error(self, body: bytes) -> bytes:
         """Mask any configured keys echoed verbatim in an upstream error body."""
