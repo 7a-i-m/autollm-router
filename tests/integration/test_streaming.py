@@ -142,3 +142,30 @@ async def test_billed_usage_from_every_attempt(service, caplog):
     assert response.is_success
     assert [u["tokens"]["input"] for u in log["usage"]] == [7, 11, 19]
     assert [u["provider"] for u in log["usage"]] == ["decider", "a", "b"]
+
+
+@pytest.mark.parametrize("token", [True, False])
+async def test_ttft_excludes_non_output_events(service, token):
+    data = b': keep-alive\n\ndata: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+    if token:
+        data += b'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n'
+    data += b"data: [DONE]\n\n"
+
+    def handle(request):
+        if request.url.path.endswith("/decisions"):
+            return choice()
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=Fragmented(data)
+        )
+
+    async with service(handle) as client:
+        response = await client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "auto",
+                "messages": [{"role": "user", "content": "Test"}],
+                "stream": True,
+            },
+        )
+        assert response.content == data
+        assert ("autollm_ttft_seconds_count" in (await client.get("/metrics")).text) == token

@@ -89,6 +89,23 @@ def headers(response: httpx.Response) -> dict[str, str]:
     }
 
 
+def has_output(event: dict) -> bool:
+    """Skip SSE comments, metadata and role-only deltas when measuring TTFT."""
+    kind = event.get("type")
+    if isinstance(kind, str) and kind.endswith(".delta") and event.get("delta"):
+        return True
+    choices = event.get("choices")
+    if isinstance(choices, list):
+        for choice in choices:
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            if isinstance(delta, dict) and any(
+                delta.get(k)
+                for k in ("content", "reasoning_content", "refusal", "tool_calls", "function_call")
+            ):
+                return True
+    return False
+
+
 async def relay(
     request: Request,
     response: httpx.Response,
@@ -127,10 +144,10 @@ async def relay(
 
     async def chunks():
         async for chunk in response.aiter_bytes():
-            if trace.ttft is None:
-                trace.ttft = monotonic() - trace.started
             if events:
                 for event in events.feed(chunk):
+                    if generation and trace.ttft is None and has_output(event):
+                        trace.ttft = monotonic() - trace.started
                     observe(event)
             yield chunk
 
@@ -151,7 +168,6 @@ async def relay(
                     raise Error("Expected a JSON provider response", 502) from None
                 if isinstance(parsed, dict):
                     observe(parsed)
-            trace.ttft = monotonic() - trace.started
             await Response(data, status, outgoing)(request.scope, request.receive, send)
     finally:
         if generation:
