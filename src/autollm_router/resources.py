@@ -1,0 +1,132 @@
+# SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
+# SPDX-License-Identifier: GPL-3.0-only
+
+"""Only these native resource operations can leave the proxy."""
+
+import re
+
+import httpx
+from starlette.requests import Request
+
+from .affinity import Affinity, Owner
+from .catalog import Catalog
+from .config import Config
+from .monitoring import Trace
+from .provider import Error, Provider, read_json, upload
+
+ROUTES = {
+    "files": ["POST"],
+    "files/{file_id}": ["GET", "DELETE"],
+    "files/{file_id}/content": ["GET"],
+    "containers": ["POST"],
+    "containers/{container_id}": ["GET", "DELETE"],
+    "containers/{container_id}/files": ["GET", "POST"],
+    "containers/{container_id}/files/{file_id}": ["GET", "DELETE"],
+    "containers/{container_id}/files/{file_id}/content": ["GET"],
+    "responses/{response_id}": ["GET", "DELETE"],
+    "responses/{response_id}/cancel": ["POST"],
+}
+
+
+def destination(config: Config, catalog: Catalog, operation: str, owner: Owner | None) -> str:
+    possible = {
+        m.provider
+        for m in config.models.values()
+        if catalog.supports(config.providers[m.provider].base_url, operation)
+    }
+    if owner:
+        if owner.provider in possible:
+            return owner.provider
+        raise Error("Owner does not support this operation")
+    if len(possible) == 1:
+        return possible.pop()
+    for name in config.fallback:
+        if config.models[name].provider in possible:
+            return config.models[name].provider
+    raise Error("No compatible provider for resource creation")
+
+
+async def resource(
+    request: Request, provider: Provider, catalog: Catalog, affinity: Affinity, trace: Trace
+) -> httpx.Response:
+    params = request.path_params
+    if any(not re.fullmatch(r"[a-zA-Z0-9_-]{1,512}", i) for i in params.values()):
+        raise Error("Invalid resource identifier")
+    path = request.url.path.removeprefix("/v1/")
+    operation = path.split("/")[0]
+    owner = None
+    cid = params.get("container_id")
+    if cid:
+        owner = affinity.get("container", cid)
+        for k, v in request.query_params.multi_items():
+            if (
+                k in ("after", "before", "file_id")
+                and affinity.get("container file", v, cid).provider != owner.provider
+            ):
+                raise Error("Wrong pagination owner")
+    if fid := params.get("file_id"):
+        file_owner = affinity.get("container file" if cid else "file", fid, cid)
+        if owner and owner.provider != file_owner.provider:
+            raise Error("Conflicting file and container owners")
+        owner = file_owner
+    if rid := params.get("response_id"):
+        owner = affinity.get("response", rid)
+        trace.selected = owner.configuration
+
+    body = payload = content_type = None
+    if request.method == "POST" and not params.get("response_id"):
+        media = request.headers.get("content-type", "")
+        if path.endswith("files") and media.lower().startswith("multipart/form-data;"):
+            content_type = media
+            body = upload(request)
+        elif operation == "containers":
+            payload = await read_json(request)
+            references = affinity.constraints(payload)
+            if owner and references and references.provider != owner.provider:
+                raise Error("Conflicting upload and container owners")
+            owner = owner or references
+        else:
+            raise Error("Expected multipart/form-data")
+    trace.provider = destination(provider.config, catalog, operation, owner)
+    return await provider.send(
+        trace.provider,
+        path,
+        method=request.method,
+        query=request.scope["query_string"],
+        content_type=content_type,
+        payload=payload,
+        body=body,
+    )
+
+
+def observe_resource(request: Request, data: dict, affinity: Affinity, trace: Trace) -> None:
+    params = request.path_params
+    provider = trace.provider
+    assert provider
+    owner = Owner(provider)
+    cid = params.get("container_id")
+    fid = params.get("file_id")
+    if request.method == "DELETE":
+        if fid:
+            affinity.discard("container file" if cid else "file", fid)
+        elif cid:
+            affinity.discard("container", cid)
+        else:
+            affinity.discard("response", params["response_id"])
+    elif trace.endpoint == "files":
+        affinity.add("file", data.get("id"), owner)
+    elif trace.endpoint == "response_resource":
+        affinity.observe(data, provider, trace)
+    elif cid and (fid or request.url.path.endswith("/files")):
+        files = data.get("data", [data])
+        if isinstance(files, list):
+            for record in files:
+                if isinstance(record, dict) and record.get("container_id", cid) == cid:
+                    affinity.add("container file", record.get("id"), Owner(provider, parent=cid))
+    elif data.get("status") == "expired" and cid:
+        affinity.discard("container", cid)
+    else:
+        affinity.add("container", data.get("id"), owner)
+        trace.container(
+            provider, data.get("id"), data.get("memory_limit"), created=request.method == "POST"
+        )

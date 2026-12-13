@@ -1,0 +1,115 @@
+# SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Standard USD/1M tokens. Containers are USD per 20-minute session.
+# https://developers.openai.com/api/docs/pricing
+# https://developers.openai.com/api/docs/guides/decisions#pricing-and-availability
+# https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra
+# https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6-astra
+# https://developers.openai.com/api/docs/models/gpt-6-luna
+# https://developers.openai.com/api/docs/models/gpt-6.2-sol
+# https://developers.openai.com/api/docs/models/gpt-6.2-astra
+as_of: "2026-12-13"
+destinations:
+  https://api.openai.com/v1:
+    operations: [files, containers, responses]
+    container_prices: {1g: 0.03, 4g: 0.12, 16g: 0.48, 64g: 1.92}
+    models:
+      gpt-6-luna:
+        endpoints: [chat/completions, responses]
+        features: &features
+          - vision
+          - files
+          - function
+          - custom
+          - structured
+        responses_features: &responses_features
+          - summary
+          - state
+          - code_interpreter
+          - web_search
+          - web_search_preview
+          - web_search_preview_2025_03_11
+          - file_search
+          - image_generation
+          - shell
+          - apply_patch
+          - computer
+          - mcp
+          - tool_search
+          - namespace
+        efforts: [none, low, medium, high, xhigh, max]
+        chat_function_efforts: [none]
+        sampling_efforts: [none]
+        context: 1050000
+        max_output: 128000
+        generation:
+          input: 0.10
+          output: 0.50
+          cached_input: 0.01
+          cache_write: 0.125
+          cache_write_12h: 0.25
+          long_context_threshold: 272000
+          long_input: 0.20
+          long_output: 0.75
+          long_cached_input: 0.02
+          long_cache_write: 0.25
+          long_cache_write_12h: 0.50
+        decision:
+          input: 0.10
+          output: 0
+          cached_input: 0.01
+          cache_write: 0.125
+          cache_write_12h: 0.25
+          long_context_threshold: 272000
+          long_input: 0.20
+          long_output: 0
+          long_cached_input: 0.02
+          long_cache_write: 0.25
+          long_cache_write_12h: 0.50
+      gpt-6.2-sol:
+        endpoints: [chat/completions, responses]
+        features: *features
+        responses_features: *responses_features
+        efforts: [low, medium, high, xhigh, max]
+        chat_function_efforts: []
+        sampling_efforts: []
+        unsupported_tiers: [flex]
+        context: 1050000
+        max_input: 922000
+        max_output: 128000
+        generation:
+          input: 2
+          output: 10
+          cached_input: 0.10
+          cache_write: 2.50
+          cache_write_12h: 5
+          long_context_threshold: 272000
+          long_input: 4
+          long_output: 15
+          long_cached_input: 0.20
+          long_cache_write: 5
+          long_cache_write_12h: 10
+      gpt-6.2-astra:
+        endpoints: [chat/completions, responses]
+        features: *features
+        responses_features: *responses_features
+        efforts: [low, medium, high, xhigh, max]
+        chat_function_efforts: []
+        sampling_efforts: []
+        unsupported_tiers: [flex]
+        context: 1050000
+        max_input: 922000
+        max_output: 128000
+        generation:
+          input: 8
+          output: 40
+          cached_input: 0.40
+          cache_write: 10
+          cache_write_12h: 20
+          long_context_threshold: 272000
+          long_input: 16
+          long_output: 60
+          long_cached_input: 0.80
+          long_cache_write: 20
+          long_cache_write_12h: 40

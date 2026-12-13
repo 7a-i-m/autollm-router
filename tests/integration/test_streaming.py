@@ -1,0 +1,144 @@
+# SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
+# SPDX-License-Identifier: GPL-3.0-only
+
+import json
+import logging
+
+import httpx
+import pytest
+from conftest import choice
+
+from autollm_router.relay import Events
+
+
+class Fragmented(httpx.AsyncByteStream):
+    def __init__(self, raw: bytes):
+        self.raw = raw
+        self.closed = False
+
+    async def __aiter__(self):
+        for byte in self.raw:
+            yield bytes([byte])
+
+    async def aclose(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("end", [b"\r", b"\n", b"\r\n"])
+def test_events_resync_after_oversize_line(end):
+    parser = Events(limit=32)
+    assert list(parser.feed(b"data:" + b"x" * 50000)) == []
+    assert len(parser.line) + len(parser.data) <= 32
+    assert list(parser.feed(end * 2 + b'data: {"ok":true}' + end * 2)) == [{"ok": True}]
+
+
+@pytest.mark.parametrize("endpoint", ["chat/completions", "responses"])
+async def test_fragmented_multiline_utf8_native_error_and_usage(service, endpoint, caplog):
+    caplog.set_level(logging.INFO, logger="autollm_router.monitoring")
+    data = (
+        ': keep alive\r\nevent: example.custom\r\ndata: {"text":"café 🐍",\r\ndata: "n":1}\r\n\r\n'
+        'data: {"usage":{"input_tokens":21,"output_tokens":8}}\n\n'
+        'event: error\ndata: {"type":"error","message":"failed"}\n\n'
+        "data: [DONE]\n\n"
+    ).encode()
+    stream = Fragmented(data)
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        if request.url.path.endswith("/decisions"):
+            return choice()
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream; charset=utf-8"}, stream=stream
+        )
+
+    payload = (
+        {"messages": [{"role": "user", "content": "x"}]}
+        if endpoint == "chat/completions"
+        else {"input": "x"}
+    )
+    async with service(handle) as c:
+        r = await c.post("/v1/" + endpoint, json={"model": "auto", "stream": True, **payload})
+        assert r.content == data and stream.closed
+        assert "stream_options" not in json.loads(calls[-1].content)
+        assert len(calls) == 2
+        assert (
+            f'autollm_errors_total{{endpoint="{endpoint}"}} 1.0' in (await c.get("/metrics")).text
+        )
+    (log,) = [
+        json.loads(record.message)
+        for record in caplog.records
+        if record.name == "autollm_router.monitoring"
+    ]
+    assert log["status"] == 200 and log["result"] == "error"
+    assert log["usage"][-1]["tokens"]["output"] == 8
+
+
+async def test_chat_tool_continuation_and_new_turn(service):
+    decisions = []
+    calls = []
+
+    def handle(request):
+        if request.url.path.endswith("/decisions"):
+            decisions.append(request)
+            return choice("one" if len(decisions) == 1 else "other")
+        calls.append(request)
+        if len(calls) == 1:
+            data = b'data: {"choices":[{"delta":{"tool_calls":[{"type":"function","id":"f1"},{"type":"function","id":"f2"}]}}]}\n\n'
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, stream=Fragmented(data)
+            )
+        return httpx.Response(200, json={"model": "real"})
+
+    history = [{"role": "user", "content": "Look up two values"}]
+    async with service(handle) as c:
+        assert (
+            await c.post(
+                "/v1/chat/completions", json={"model": "auto", "stream": True, "messages": history}
+            )
+        ).is_success
+        history.extend(
+            [
+                {"role": "assistant", "tool_calls": [{"id": "f1"}, {"id": "f2"}]},
+                {"role": "tool", "tool_call_id": "f1", "content": "1"},
+                {"role": "tool", "tool_call_id": "f2", "content": "2"},
+            ]
+        )
+        assert (
+            await c.post("/v1/chat/completions", json={"model": "auto", "messages": history})
+        ).is_success
+        assert len(decisions) == 1 and calls[1].headers["authorization"] == "Bearer first-key"
+        assert json.loads(calls[1].content)["messages"] == history
+        history.extend(
+            [{"role": "assistant", "content": "3"}, {"role": "user", "content": "New topic"}]
+        )
+        # Send a self-contained textual history after the tool exchange.
+        assert (
+            await c.post("/v1/chat/completions", json={"model": "auto", "messages": history[-2:]})
+        ).is_success
+        assert len(decisions) == 2 and "authorization" not in calls[-1].headers
+
+
+async def test_billed_usage_from_every_attempt(service, caplog):
+    caplog.set_level(logging.INFO, logger="autollm_router.monitoring")
+    counts = iter([7, 11, 19])
+
+    def handle(request):
+        count = next(counts)
+        data = {"usage": {"input_tokens": count, "output_tokens": 3}}
+        if count == 7:
+            return httpx.Response(429, json=data)
+        if count == 11:
+            return httpx.Response(429, json=data)
+        return httpx.Response(200, json=data)
+
+    async with service(handle, fallback=["one", "two"]) as c:
+        response = await c.post("/v1/responses", json={"model": "auto", "input": "x"})
+    (log,) = [
+        json.loads(record.message)
+        for record in caplog.records
+        if record.name == "autollm_router.monitoring"
+    ]
+    assert response.is_success
+    assert [u["tokens"]["input"] for u in log["usage"]] == [7, 11, 19]
+    assert [u["provider"] for u in log["usage"]] == ["decider", "a", "b"]

@@ -1,0 +1,252 @@
+# SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
+# SPDX-License-Identifier: GPL-3.0-only
+
+"""Technical compatibility checks only. The catalog never creates routing candidates."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from itertools import chain
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import Field, PositiveInt, field_validator, model_validator
+
+from .config import Config, Name, Settings, normalize_url, read_settings
+
+Price = Annotated[float, Field(ge=0)]
+type Endpoint = Literal["chat/completions", "responses"]
+
+
+class Prices(Settings):
+    """USD per million tokens at the standard tier."""
+
+    input: Price
+    output: Price
+    cached_input: Price | None = None
+    cache_write: Price | None = None
+    cache_write_12h: Price | None = None
+    long_context_threshold: PositiveInt | None = None
+    long_input: Price | None = None
+    long_output: Price | None = None
+    long_cached_input: Price | None = None
+    long_cache_write: Price | None = None
+    long_cache_write_12h: Price | None = None
+
+
+class Capabilities(Settings):
+    endpoints: list[Endpoint] = Field(min_length=1)
+    features: list[Name] = Field(default_factory=list)
+    responses_features: list[Name] = Field(default_factory=list)
+    efforts: list[Name] | None = None
+    chat_function_efforts: list[Name] | None = None
+    code_interpreter_efforts: list[Name] | None = None
+    sampling_efforts: list[Name] | None = None
+    unsupported_tiers: list[Name] = Field(default_factory=list)
+    context: PositiveInt | None = None
+    max_input: PositiveInt | None = None
+    max_output: PositiveInt | None = None
+    generation: Prices | None = None
+    decision: Prices | None = None
+
+    @model_validator(mode="after")
+    def validate_limits(self) -> Capabilities:
+        for limit in (self.max_input, self.max_output):
+            if self.context and limit and limit > self.context:
+                raise ValueError("A token limit exceeds the context window")
+        return self
+
+
+class Destination(Settings):
+    operations: list[Literal["files", "containers", "responses"]] = Field(default_factory=list)
+    models: dict[Name, Capabilities]
+    container_prices: dict[Name, Price] | None = None
+
+
+class Catalog(Settings):
+    as_of: date | None = Field(default=None, strict=False)
+    destinations: dict[str, Destination]
+
+    @field_validator("destinations")
+    @classmethod
+    def normalize_destinations(cls, values: dict[str, Destination]) -> dict[str, Destination]:
+        normalized = {normalize_url(url): entry for url, entry in values.items()}
+        if len(normalized) != len(values):
+            raise ValueError("Duplicate destination after normalization")
+        return normalized
+
+    def lookup(self, base_url: str, model: str) -> Capabilities | None:
+        destination = self.destinations.get(base_url)
+        return destination.models.get(model) if destination else None
+
+    def supports(self, base_url: str, operation: str) -> bool:
+        destination = self.destinations.get(base_url)
+        return destination is not None and operation in destination.operations
+
+    def prices(self, base_url: str, model: str, phase: str) -> dict[str, float] | None:
+        metadata = self.lookup(base_url, model)
+        if not metadata:
+            return None
+        prices = metadata.decision if phase == "decision" else metadata.generation
+        return prices.model_dump(exclude_none=True) if prices else None
+
+    def container_prices(self, base_url: str) -> dict[str, float] | None:
+        destination = self.destinations.get(base_url)
+        return destination.container_prices if destination else None
+
+    def exclusions(self, config: Config, endpoint: str, payload: dict) -> dict[str, str]:
+        required, estimated_input = _requirements(payload, endpoint)
+        output = max(
+            (
+                n
+                for key in ("max_output_tokens", "max_completion_tokens", "max_tokens")
+                if type(n := payload.get(key)) is int
+            ),
+            default=0,
+        )
+        include = payload.get("include")
+        sampling = any(
+            payload.get(key) is not None
+            for key in ("temperature", "top_p", "logprobs", "top_logprobs")
+        ) or (isinstance(include, list) and "message.output_text.logprobs" in include)
+        excluded = {}
+        for name, model in config.models.items():
+            url = config.providers[model.provider].base_url
+            cap = self.lookup(url, model.model) or _BASIC_CHAT
+            effort = model.reasoning_effort
+            missing = required.difference(cap.features)
+            if endpoint == "responses":
+                missing.difference_update(cap.responses_features)
+            if endpoint not in cap.endpoints:
+                excluded[name] = "unsupported endpoint"
+            elif missing:
+                # Includes provider-native tool names. Never log a client-supplied name.
+                excluded[name] = "unsupported " + min(missing & _COMMON, default="tool")
+            elif "code_interpreter" in required and (
+                endpoint != "responses"
+                or not self.supports(url, "containers")
+                or not _allowed(cap.code_interpreter_efforts, effort)
+            ):
+                excluded[name] = "unsupported code_interpreter"
+            elif (
+                endpoint == "chat/completions"
+                and required.intersection(("function", "custom"))
+                and not _allowed(cap.chat_function_efforts, effort)
+            ):
+                excluded[name] = "unsupported Chat function calling at configured effort"
+            elif sampling and not _allowed(cap.sampling_efforts, effort):
+                excluded[name] = "unsupported sampling parameter at configured effort"
+            elif payload.get("service_tier") in cap.unsupported_tiers:
+                excluded[name] = "unsupported service tier"
+            elif cap.max_output and output > cap.max_output:
+                excluded[name] = "output limit"
+            elif (cap.max_input and estimated_input > cap.max_input) or (
+                cap.context and estimated_input + output > cap.context
+            ):
+                excluded[name] = "estimated context limit"
+        return excluded
+
+
+def load_catalog(path: Path | None = None) -> Catalog:
+    return read_settings(path or Path(__file__).with_name("model_catalog.yaml"), Catalog)
+
+
+_BASIC_CHAT = Capabilities(endpoints=["chat/completions"])
+_COMMON = {"vision", "function", "files", "code_interpreter", "state", "structured", "summary"}
+
+
+def _allowed(efforts: list[str] | None, effort: str | None) -> bool:
+    return efforts is None or effort in efforts
+
+
+def _objects(value: object):
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, dict):
+                yield item
+
+
+def _requirements(payload: dict, endpoint: str) -> tuple[set[str], int]:
+    """Inspect protocol fields, never arbitrary user metadata or JSON schema keys.
+
+    Budget one token per UTF-8 byte of visible text and tool definitions. Opaque
+    files, prior server state and image costs are left to the upstream tokenizer.
+    """
+    required: set[str] = set()
+    size = 0
+
+    def text(value: object):
+        nonlocal size
+        if isinstance(value, str):
+            size += len(value.encode("utf-8", errors="replace"))
+
+    text(payload.get("instructions"))
+    if payload.get("previous_response_id") or payload.get("conversation"):
+        required.add("state")
+    include = payload.get("include")
+    if isinstance(include, list) and "reasoning.encrypted_content" in include:
+        required.add("state")
+    if (
+        payload.get("functions")
+        or payload.get("function_call")
+        or payload.get("parallel_tool_calls")
+    ):
+        required.add("function")
+    if payload.get("audio") or payload.get("modalities") not in (None, ["text"]):
+        required.add("non-text output")
+    reasoning = payload.get("reasoning")
+    if isinstance(reasoning, dict) and (
+        reasoning.get("summary") or reasoning.get("generate_summary")
+    ):
+        required.add("summary")
+    for key in ("tools", "functions", "response_format", "text"):
+        if key in payload:
+            text(json.dumps(payload[key], ensure_ascii=False, separators=(",", ":")))
+    settings = payload.get("text")
+    for fmt in (
+        payload.get("response_format"),
+        settings.get("format") if isinstance(settings, dict) else None,
+    ):
+        if isinstance(fmt, dict) and fmt.get("type") in ("json_object", "json_schema"):
+            required.add("structured")
+    for tool in _objects(payload.get("tools")):
+        kind = tool.get("type")
+        required.add(kind if isinstance(kind, str) else "unknown tool")
+    choice = payload.get("tool_choice")
+    if (
+        isinstance(choice, dict)
+        and isinstance(choice.get("type"), str)
+        and choice["type"] != "allowed_tools"
+    ):
+        required.add(choice["type"])
+
+    items = payload.get("messages" if endpoint == "chat/completions" else "input")
+    text(items)
+    for message in _objects(items):
+        kind = message.get("type")
+        if (
+            kind in ("function_call", "function_call_output")
+            or message.get("tool_calls")
+            or message.get("role") == "tool"
+        ):
+            required.add("function")
+        if kind in ("item_reference", "reasoning") or message.get("encrypted_content"):
+            required.add("state")
+        if kind == "code_interpreter_call":
+            required.add("code_interpreter")
+        for key in ("content", "arguments", "output", "text"):
+            text(message.get(key))
+        for part in chain(
+            [message], _objects(message.get("content")), _objects(message.get("output"))
+        ):
+            kind = part.get("type")
+            if part is not message:
+                text(part.get("text"))
+            if kind in ("image_url", "input_image"):
+                required.add("vision")
+            elif kind in ("file", "input_file"):
+                required.add("files")
+            elif kind in ("input_audio", "input_video", "audio", "video"):
+                required.add("unsupported modality")
+    return required, size

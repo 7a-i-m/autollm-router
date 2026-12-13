@@ -1,0 +1,262 @@
+# SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
+# SPDX-License-Identifier: GPL-3.0-only
+
+"""Native Files, Containers, Responses and agent loops through two isolated accounts."""
+
+import json
+
+import httpx
+import pytest
+from conftest import choice
+
+from autollm_router.affinity import Affinity, Owner
+from autollm_router.provider import Error
+
+
+def test_collision_expiry_and_eviction_fail_closed():
+    cache = Affinity(capacity=2)
+    cache.add("file", "same", Owner("a"))
+    cache.add("file", "same", Owner("b"))
+    cache.add("file", "same", Owner("a"))
+    with pytest.raises(Error):
+        cache.get("file", "same")
+    cache.add("file", "second", Owner("a"))
+    cache.add("file", "third", Owner("a"))
+    assert len(cache.entries) == 2 and ("file", "same") not in cache.entries
+    expired = Affinity(ttl=0)
+    expired.add("file", "old", Owner("a"))
+    with pytest.raises(Error):
+        expired.get("file", "old")
+
+
+async def test_upload_container_pagination_and_deletion(service):
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        assert request.headers["authorization"] == "Bearer second-key"
+        path = request.url.path
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        if path.endswith("/content"):
+            return httpx.Response(
+                200,
+                content=b"\x00\x80PNG",
+                headers={
+                    "content-type": "image/png",
+                    "content-disposition": 'attachment; filename="out.png"',
+                },
+            )
+        if path == "/v1/files":
+            assert "multipart/form-data" in request.headers["content-type"]
+            assert b"user_data" in request.content and b"row1" in request.content
+            return httpx.Response(200, json={"id": "file-x"})
+        if path == "/v1/containers":
+            assert json.loads(request.content) == {
+                "name": "csv",
+                "file_ids": ["file-x"],
+                "memory_limit": "4g",
+            }
+            return httpx.Response(201, json={"id": "box", "memory_limit": "4g"})
+        if path.endswith("/files"):
+            if request.method == "GET":
+                assert request.url.query == b"limit=10&after=cf1"
+                return httpx.Response(200, json={"data": [{"id": "cf3", "container_id": "box"}]})
+            if request.headers["content-type"] == "application/json":
+                assert json.loads(request.content) == {"file_id": "file-x"}
+                return httpx.Response(200, json={"id": "cf1"})
+            assert b"row2" in request.content
+            return httpx.Response(200, json={"id": "cf2"})
+        return httpx.Response(200, json={"id": path.split("/")[-1]})
+
+    async with service(handle) as c:
+        assert (
+            await c.post(
+                "/v1/files", data={"purpose": "user_data"}, files={"file": ("in.csv", b"row1")}
+            )
+        ).is_success
+        root = "/v1/files/file-x"
+        box = "/v1/containers/box"
+        files = box + "/files"
+        assert (await c.get(root)).json()["id"] == "file-x"
+        assert (await c.get(root + "/content")).content == b"\x00\x80PNG"
+        created = await c.post(
+            "/v1/containers", json={"name": "csv", "file_ids": ["file-x"], "memory_limit": "4g"}
+        )
+        assert created.status_code == 201
+        assert (await c.get(box)).is_success
+        assert (await c.post(files, json={"file_id": "file-x"})).is_success
+        assert (await c.post(files, files={"file": ("extra.csv", b"row2")})).is_success
+        assert (await c.get(files + "?limit=10&after=cf1")).is_success
+        assert (await c.get(files + "/cf2")).is_success
+        download = await c.get(files + "/cf3/content")
+        assert download.headers["content-disposition"] == 'attachment; filename="out.png"'
+        assert download.content == b"\x00\x80PNG"
+        for url in (files + "/cf1", box, root):
+            assert (await c.delete(url)).status_code == 204
+            assert (await c.get(url)).status_code == 400
+        assert (await c.get(files + "/cf2")).status_code == 400
+        assert len(requests) == 13
+
+
+async def test_native_interpreter_affinity_and_expiration(service):
+    decision_count = 0
+    calls = []
+
+    def handle(request):
+        nonlocal decision_count
+        if request.url.path.endswith("/decisions"):
+            decision_count += 1
+            return choice("one")
+        calls.append(request)
+        if request.url.path == "/v1/files":
+            assert request.headers["authorization"] == "Bearer second-key"
+            return httpx.Response(200, json={"id": "other-file"})
+        assert request.headers["authorization"] == "Bearer first-key"
+        if request.url.path.endswith("/containers/cntr_1"):
+            return httpx.Response(404, json={"error": {"code": "container_expired"}})
+        if request.url.path.endswith("/content"):
+            return httpx.Response(200, content=b"PNG")
+        if request.url.path.endswith("/files"):
+            return httpx.Response(200, json={"id": "copy"})
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp_1",
+                "output": [
+                    {"type": "code_interpreter_call", "id": "ci_1", "container_id": "cntr_1"},
+                    {
+                        "type": "message",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "annotations": [
+                                    {
+                                        "type": "container_file_citation",
+                                        "file_id": "cf_1",
+                                        "container_id": "cntr_1",
+                                        "filename": "result.png",
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            },
+        )
+
+    def generation(container):
+        return {
+            "model": "auto",
+            "input": "Plot",
+            "tool_choice": {"type": "code_interpreter"},
+            "tools": [{"type": "code_interpreter", "container": container}],
+        }
+
+    async with service(handle) as c:
+        body = generation(
+            {"type": "auto", "memory_limit": "4g", "network_policy": {"type": "disabled"}}
+        )
+        output = (await c.post("/v1/responses", json=body)).json()["output"]
+        assert json.loads(calls[-1].content) == {
+            **body,
+            "model": "gpt-6-luna",
+            "reasoning": {"effort": "none"},
+        }
+        cid = output[0]["container_id"]
+        assert output[1]["content"][0]["annotations"][0]["filename"] == "result.png"
+        root = f"/v1/containers/{cid}"
+        assert (await c.get(f"{root}/files/cf_1/content")).content == b"PNG"
+        assert (await c.post("/v1/responses", json=generation(cid))).is_success
+        assert (await c.post("/v1/files", files={"file": ("x.csv", b"test")})).is_success
+        assert (await c.post(f"{root}/files", json={"file_id": "other-file"})).status_code == 400
+        bad = generation(cid) | {"input": [{"type": "input_file", "file_id": "other-file"}]}
+        assert (await c.post("/v1/responses", json=bad)).status_code == 400
+        assert (await c.post("/v1/responses", json=generation("unknown"))).status_code == 400
+        expired = await c.get(root)
+        assert expired.status_code == 404 and expired.json()["error"]["code"] == "container_expired"
+        assert len(calls) == 5 and decision_count == 1
+
+
+async def test_opaque_state_and_function_results_remain_pinned(service):
+    decisions = []
+    requests = []
+    item = {"type": "reasoning", "id": "rs_1", "encrypted_content": "private", "summary": []}
+
+    def handle(request):
+        if request.url.path.endswith("/decisions"):
+            decisions.append(request)
+            return choice("one" if len(decisions) == 1 else "two")
+        if request.url.path.endswith("/files"):
+            return httpx.Response(200, json={"id": "other"})
+        requests.append(request)
+        if request.method == "DELETE":
+            return httpx.Response(200, json={"deleted": True})
+        if request.headers["authorization"] == "Bearer second-key":
+            return httpx.Response(200, json={"id": "r2"})
+        return httpx.Response(
+            200,
+            json={
+                "id": "r1",
+                "output": [
+                    item,
+                    {
+                        "type": "function_call",
+                        "call_id": "call1",
+                        "id": "fc1",
+                        "name": "lookup",
+                        "arguments": "{}",
+                    },
+                ],
+            },
+        )
+
+    async with service(handle) as c:
+        payload = {
+            "model": "auto",
+            "input": "Begin",
+            "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}],
+        }
+        assert (await c.post("/v1/responses", json=payload)).is_success
+        await c.post("/v1/files", files={"file": ("a", b"test")})
+        result = {"type": "function_call_output", "call_id": "call1", "output": "done"}
+        for continuation in (
+            {"previous_response_id": "r1"},
+            {"input": [item, result]},
+            {"input": [{"type": "item_reference", "id": "fc1"}]},
+        ):
+            response = await c.post("/v1/responses", json={**payload, **continuation})
+            assert response.is_success
+            assert json.loads(requests[-1].content)["input"] == continuation.get("input", "Begin")
+        for content in (
+            [{**item, "encrypted_content": "unknown"}],
+            [{**result, "output": [{"type": "input_file", "file_id": "other"}]}],
+            [{"type": "item_reference", "id": "bogus"}],
+        ):
+            assert (
+                await c.post("/v1/responses", json={**payload, "input": content})
+            ).status_code == 400
+        assert (await c.get("/v1/responses/r1")).is_success
+        assert (await c.post("/v1/responses/r1/cancel")).is_success
+        assert (await c.delete("/v1/responses/r1")).is_success
+        assert (await c.get("/v1/responses/r1")).status_code == 400
+        assert len(decisions) == 1 and len(requests) == 7
+        assert all(r.headers["authorization"] == "Bearer first-key" for r in requests)
+        assert (await c.post("/v1/responses", json=payload)).json()["id"] == "r2"
+        assert len(decisions) == 2
+
+
+async def test_unknown_resources_and_disallowed_paths_are_local(service):
+    async with service(lambda _: pytest.fail("unexpected network")) as c:
+        for path in ("files", "containers", "models/auto", "files/a%2Fb", "https://other.example"):
+            assert (await c.get("/v1/" + path)).status_code in (404, 405)
+        for data in (
+            {"previous_response_id": "fake"},
+            {"tools": [{"type": "file_search", "vector_store_ids": ["unknown"]}]},
+            {"messages": 4},
+        ):
+            assert (
+                await c.post("/v1/responses", json={"model": "auto", "input": "hello", **data})
+            ).status_code == 400
+        assert (await c.post("/v1/files", json={})).status_code == 400
+        assert (await c.post("/v1/containers", json={"file_ids": ["fake"]})).status_code == 400

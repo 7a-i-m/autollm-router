@@ -1,0 +1,126 @@
+# SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
+# SPDX-License-Identifier: GPL-3.0-only
+
+"""Eligibility, continuity and safe fallbacks for generation."""
+
+from time import monotonic
+
+import httpx
+
+from .affinity import Affinity
+from .catalog import Catalog
+from .config import Model
+from .decision import decide
+from .monitoring import Trace
+from .provider import Error, Provider, error_usage, read_limited
+
+
+def rewrite(payload: dict, endpoint: str, model: Model) -> dict:
+    result = {**payload, "model": model.model}
+    effort = model.reasoning_effort
+    if endpoint == "chat/completions":
+        result.pop("reasoning_effort", None)
+        if effort is not None:
+            result["reasoning_effort"] = effort
+    elif effort is not None or isinstance(payload.get("reasoning"), dict):
+        reasoning = dict(payload.get("reasoning") or {})
+        reasoning.pop("effort", None)
+        if effort is not None:
+            reasoning["effort"] = effort
+        result["reasoning"] = reasoning
+    return result
+
+
+async def route(
+    provider: Provider,
+    catalog: Catalog,
+    affinity: Affinity,
+    payload: dict,
+    endpoint: str,
+    trace: Trace,
+) -> list[str]:
+    config = provider.config
+    if payload.get("model") != config.model_name:
+        raise Error("Unknown virtual model", param="model")
+    if endpoint == "chat/completions" and not isinstance(payload.get("messages"), list):
+        raise Error("Expected a messages array", param="messages")
+    if (
+        endpoint == "responses"
+        and not isinstance(payload.get("input"), (str, list))
+        and not (
+            payload.get("previous_response_id")
+            or payload.get("conversation")
+            or payload.get("prompt")
+        )
+    ):
+        raise Error("Expected input", param="input")
+    if payload.get("reasoning") is not None and not isinstance(payload["reasoning"], dict):
+        raise Error("Expected a reasoning object", param="reasoning")
+    if payload.get("tools") is not None and not isinstance(payload["tools"], list):
+        raise Error("Expected a tools array", param="tools")
+    started = monotonic()
+    owner = affinity.constraints(payload)
+    excluded = catalog.exclusions(config, endpoint, payload)
+    if owner:
+        for name, model in config.models.items():
+            if owner.provider != model.provider or (
+                owner.configuration and owner.configuration != name
+            ):
+                excluded[name] = "resource_affinity"
+    trace.excluded = excluded
+    eligible = [name for name in config.models if name not in excluded]
+    trace.filtering = monotonic() - started
+    if not eligible:
+        raise Error(
+            "No compatible model configuration: " + ", ".join(sorted(set(excluded.values())))
+        )
+    if len(eligible) == 1:
+        trace.selected = eligible[0]
+    else:
+        choice, reason = await decide(provider, eligible, payload, trace)
+        if choice is None:
+            trace.fallback(reason)
+            choice = next((n for n in config.fallback if n in eligible), None)
+            if choice is None:
+                raise Error("No compatible fallback after decision failure", 502)
+        trace.selected = choice
+    trace.routing = monotonic() - started
+    return eligible
+
+
+async def generate(
+    provider: Provider, endpoint: str, payload: dict, eligible: list[str], trace: Trace
+) -> httpx.Response:
+    config = provider.config
+    name = trace.selected
+    assert name is not None
+    fallback = next((n for n in config.fallback if n in eligible and n != name), None)
+    if payload.get("service_tier") not in (None, "auto", "default") or payload.get("background"):
+        trace.partial = True
+    for tool in payload.get("tools") or []:
+        if isinstance(tool, dict) and tool.get("type") != "function":
+            trace.partial = True
+    while True:
+        usage = None
+        model = config.models[name]
+        trace.selected = name
+        trace.provider = model.provider
+        try:
+            response = await provider.send(
+                model.provider, endpoint, payload=rewrite(payload, endpoint, model)
+            )
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            if not fallback:
+                raise
+            cause = "generation_connect"
+        else:
+            if response.status_code != 429 or not fallback:
+                return response
+            try:
+                usage = error_usage(await read_limited(response))
+            finally:
+                await response.aclose()
+            cause = "generation_429"
+        trace.record_usage("generation", usage)
+        trace.fallback(cause)
+        name, fallback = fallback, None

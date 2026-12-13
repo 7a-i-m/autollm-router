@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
+# SPDX-License-Identifier: GPL-3.0-only
+
+providers:
+  openai:
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+
+decision_model:
+  provider: openai
+  model: gpt-6-luna
+
+models:
+  lowcost:
+    provider: openai
+    model: gpt-6-luna
+    reasoning_effort: none
+  normal:
+    provider: openai
+    model: gpt-6.2-sol
+    reasoning_effort: medium
+  premium:
+    provider: openai
+    model: gpt-6.2-astra
+    reasoning_effort: high
+
+fallback: [normal, lowcost]
