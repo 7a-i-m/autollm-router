@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
+# SPDX-License-Identifier: GPL-3.0-only
+
+- id: math
+  payload:
+    input: What is 37 times 12? Return only the decimal integer.
+    max_output_tokens: 512
+    store: false
+  expected: "444"
+- id: translation
+  payload:
+    messages:
+      - role: user
+        content: Translate "Monday" to French. One lowercase word, no punctuation.
+    max_completion_tokens: 512
+    store: false
+  expected: lundi
+- id: code
+  payload:
+    input: "What does Python print for print(sum(range(1, 10, 2)))? Return only the integer."
+    max_output_tokens: 512
+    store: false
+  expected: "25"
+- id: document
+  payload:
+    input: "Extract only the receipt ID. Receipt: date 2026-07-10, ID RC-774, total 39.99."
+    max_output_tokens: 512
+    store: false
+  expected: RC-774
+- id: multi-turn
+  payload:
+    messages:
+      - {role: user, content: "Remember the label BLUEBIRD."}
+      - {role: assistant, content: "Understood."}
+      - {role: user, content: "Repeat that label in uppercase, without punctuation."}
+    max_completion_tokens: 512
+    store: false
+  expected: BLUEBIRD
