@@ -5,6 +5,7 @@
 name = "autollm-router"
 version = "0.1.0"
 description = "Route OpenAI-compatible requests to named model configurations"
+readme = "README.md"
 requires-python = ">=3.13"
 license = "GPL-3.0-only"
 license-files = ["LICENSES/GPL-3.0-only.txt"]
@@ -17,6 +18,9 @@ dependencies = [
     "pyyaml>=6.0.3",
     "uvicorn>=0.38",
 ]
+
+[project.urls]
+Repository = "https://github.com/7a-i-m/autollm-router"
 
 [dependency-groups]
 dev = [

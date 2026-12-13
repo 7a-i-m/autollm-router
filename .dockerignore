@@ -4,6 +4,7 @@
 *
 !Dockerfile
 !pyproject.toml
+!README.md
 !uv.lock
 !LICENSES/
 !src/

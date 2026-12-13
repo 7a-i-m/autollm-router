@@ -9,10 +9,13 @@ ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 COPY LICENSES LICENSES
+COPY README.md .
 COPY src src
 RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.13-slim
+LABEL org.opencontainers.image.source="https://github.com/7a-i-m/autollm-router" \
+      org.opencontainers.image.licenses="GPL-3.0-only"
 WORKDIR /app
 ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY --from=build /app/.venv .venv
