@@ -3,134 +3,65 @@
 
 # LibreChat with AutoLLM
 
-[librechat.yaml](librechat.yaml) offers Responses by default and Chat Completions
-as a second preset. Both use the same virtual model. For **native OpenAI Code
-Interpreter** on the tested EPTM build, uncomment the five lines from
-`- name: autollm-python` through `code_execution: true` in your copy of the file.
-Selecting **AutoLLM Python** can start billable OpenAI containers.
+[librechat.yaml](librechat.yaml) provides **AutoLLM Responses** (default) and
+**AutoLLM Chat Completions**. Both use the same model, `auto`.
 
-The tested build was `eptm/librechat:v0.8.8-v2` (image ID prefix `29890738de90`,
-config version `1.3.17`). Its custom OpenAI client maps `preset.code_execution: true`
-to the Responses tool `code_interpreter`. In a separate test, LibreChat's **Run Code**
-(`executeCode`) sent functions such as `bash_tool` and `read_file` instead. That feature
-uses LibreChat's separate execution environment. The native EPTM extension is absent
-from the [upstream v0.8.8 OpenAI configuration](https://github.com/LibreChat-AI/LibreChat/blob/v0.8.8/packages/api/src/endpoints/openai/llm.ts).
-Native support on other builds remains unverified. Check the exact image deployed.
+## Connect with Docker Compose
 
-## Connect two Compose projects
+Run both projects on the same trusted host. Keep upstream keys on the router.
 
-Start with configured installations of [AutoLLM](../../README.md) and
-[LibreChat](https://www.librechat.ai/docs/quick_start/custom_endpoints). Keep both
-on the same trusted Docker host. Pin the LibreChat API image in your deployment.
-Each project keeps its default network. Only the API and router join the shared
-internal network. Use TLS when crossing a trust boundary.
-
-1. In the AutoLLM checkout, set up `autollm.yaml` and `.env`. Choose a random
-   `AUTOLLM_API_KEY`. Keep all upstream keys exclusively on the router. Create
-   the shared network once and start the proxy.
+1. In AutoLLM, [prepare `.env` and `autollm.yaml`](../../README.md#quick-start).
+   Create the shared network once and start the router.
 
    ```sh
    docker network create --internal autollm-client
    docker compose -f compose.yaml -f integrations/librechat/compose.router.yaml up -d --build
    ```
 
-2. Copy [librechat.yaml](librechat.yaml) into the LibreChat checkout and merge
-   [docker-compose.override.yaml](docker-compose.override.yaml) into the override.
-   Add the same service token to LibreChat's `.env` using [.env.example](.env.example).
-   Include `custom,agents` if you restrict `ENDPOINTS`. Restart the API.
+2. In LibreChat, copy or merge [librechat.yaml](librechat.yaml) and
+   [docker-compose.override.yaml](docker-compose.override.yaml). Set the same
+   `AUTOLLM_API_KEY` in [`.env`](.env.example). If you restrict `ENDPOINTS`,
+   include `custom,agents`. Restart the API.
 
    ```sh
    docker compose -f docker-compose.yml -f docker-compose.override.yaml up -d api
    ```
 
-3. Log in, start a new chat and select **AutoLLM Responses**. Send a synthetic
-   prompt. Confirm one successful `responses` request in the router logs. Select
-   **AutoLLM Chat Completions** and verify `chat/completions`. Stop a long response
-   and confirm cancellation. To test JSON, add `disableStreaming: true` inside the
-   selected `preset`, restart the API and open a fresh chat.
+3. Send a message in a new chat with each preset. Check the router logs for
+   `responses` and `chat/completions`. For JSON, add `disableStreaming: true`
+   to the preset, restart the API and open a new chat.
 
-The [model specs](https://www.librechat.ai/docs/configuration/librechat_yaml/object_structure/model_specs)
-are enforced for this example. Merge existing specs if you also expose manual models.
-If you change `model_name`, replace `auto` in `default: [&model auto]` once.
-All presets inherit the model and the 32,000-token context budget from
-`&responses`. Set `maxContextTokens` there to fit your candidates.
-`dropParams` keeps generic LibreChat sampling defaults off the wire.
-The file policy allows small images, text, CSV and PDF. Images go to vision-capable
-models. Prefer Responses for native PDF attachments. For **File Search**, configure
-LibreChat's RAG API and permissions, attach a small text file, then ask the model to
-find a word in it. LibreChat calls its RAG service and sends function results through
-AutoLLM. This workflow needs no OpenAI vector store routes.
+## Adjust the presets
 
-[autollm.mixed.yaml](autollm.mixed.yaml) is a router-side example with OpenAI and
-a private OpenAI-compatible text server. Set its URL and model to your own. Ordinary
-text chat can use both providers. Responses and uploads use the compatible OpenAI
-account. The private server needs verified catalog metadata for advanced features.
+- If you renamed `auto`, update `&model` once. Set `maxContextTokens` in
+  `&responses` to fit your models. With `modelSpecs.enforce: true`, list any
+  manual models you want to keep.
+- [OpenAI + local Chat](autollm.mixed.yaml) is a router config. Set the local
+  URL and model ID. Only Chat text can use the local server by default.
+- Use Responses for PDFs. File Search requires LibreChat's RAG service and
+  permissions. LibreChat sends the retrieved text through AutoLLM.
 
-## Native Python acceptance check
+## Test OpenAI Code Interpreter
 
-Use an approved OpenAI account with Files, Containers and Responses access.
-For a small, reproducible live check the following router config fixes generation
-to one candidate. This avoids a Decisions call. The provider stays first in
-`fallback` for uploads. Keep one router process and one shared trust domain.
+**Billable.** Tested on `eptm/librechat:v0.8.8-v2`. Its `code_execution` preset
+requests OpenAI's native tool. LibreChat's **Run Code** uses a separate service.
+[Upstream v0.8.8](https://github.com/LibreChat-AI/LibreChat/blob/v0.8.8/packages/api/src/endpoints/openai/llm.ts)
+lacks the EPTM extension.
 
-```yaml
-providers:
-  openai: {base_url: https://api.openai.com/v1, api_key_env: OPENAI_API_KEY}
-decision_model: {provider: openai, model: gpt-6-luna}
-models:
-  hosted: {provider: openai, model: gpt-6-luna, reasoning_effort: low}
-fallback: [hosted]
-```
+1. Use the [minimal router config](../../README.md#configure-routing) with
+   OpenAI Files, Containers and Responses access. Uncomment the `autollm-python`
+   preset in `librechat.yaml`, restart the API and select **AutoLLM Python**.
+2. Run `printf 'month,sales\nJan,17\nFeb,26\n' > demo.csv` and attach the file.
+   Ask “Use Python to sum sales in demo.csv. Save the total as `sample_sum`
+   and print it. Make a bar chart and link to `/mnt/data/chart.png`.”
+   Expect **43**. Open and download the PNG.
+3. In the same chat ask “Run `print(sample_sum + 7)` without redefining
+   `sample_sum`.” Expect **50**. Confirm a single container in the provider dashboard.
+4. Save outputs, then leave the session idle until expiry. Check the old ID via
+   `GET /v1/containers/{id}` for an expired status or error. LibreChat may create
+   another billable container and re-upload files. Delete remaining test resources.
 
-1. With the EPTM preset enabled, select **AutoLLM Python** in a new conversation.
-   Create a tiny file and attach it using the paperclip.
-
-   ```sh
-   printf 'month,sales\nJan,17\nFeb,26\n' > demo.csv
-   ```
-
-2. Ask “Use the Python tool to read the attached demo.csv. Assign total sales
-   to the variable sample_sum and print it. Save a bar plot to /mnt/data/chart.png
-   using matplotlib. Reply only with the sum and a markdown link to chart.png.”
-   Confirm the sum is 43. Open the image and save a copy. Verify the PNG signature.
-   The EPTM client can explicitly create the container, stage the CSV with
-   `POST /v1/containers/{id}/files`, and use the resulting ID in the tool.
-   It fetches the cited file from `GET /v1/containers/{id}/files/{file_id}/content`.
-   LibreChat stores the downloaded copy subject to its own retention policy.
-3. In the same conversation ask “In the same Python session, run
-   print(sample_sum + 7) without redefining sample_sum. Return just the number.”
-   Expect 50. Check that both turns reference one signed container session in
-   LibreChat. Verify only one container creation using a synthetic test fixture
-   or the provider dashboard. Avoid logging bearer tokens and request bodies.
-4. Save all outputs before [container expiration](https://developers.openai.com/api/docs/guides/tools-code-interpreter).
-   To check expiry, let the provider's idle interval elapse without polling.
-   Request metadata for the old ID through the authenticated router and verify
-   an expired status or the provider's error. The EPTM client can skip reuse
-   after 20 minutes or request another container after a 404. It may re-upload
-   files and incur another charge. Python variables cannot be assumed to survive.
-   AutoLLM never restores state. Remove any test-created resources still active.
-
-## Verification record
-
-On 2026-12-13 a disposable LibreChat instance and synthetic account were used.
-The browser connected to the tested image through an isolated local network.
-
-| Scenario | Result |
-| --- | --- |
-| Real AutoLLM and simulated generation, Decisions and RAG | Both protocol presets streamed text. Two text chat turns each called Decisions. Responses excluded the chat-only provider. CSV text, PNG input, a File Search function loop with retrieved text and source display, cancellation and HTTP 400 rendering passed. The UI displayed preset labels. |
-| EPTM native tool with simulated upstream | JSON and SSE sent the native tool and retrieved cited PNG bytes. A synthetic 404 reached LibreChat, which requested a fresh container and re-staged files. |
-| Live OpenAI through AutoLLM Python using the config above | Two streamed turns, one container. The UI showed 43, loaded a 900 × 600 image with verified PNG bytes, then returned 50. Both stored Responses and the test container were deleted with HTTP 200. |
-| Unverified | Natural live expiry, live non-streamed native execution through this UI, a real RAG index, a live second provider, and production quotas. CI-10 remains open for live expiry. |
-
-With `titleConvo: false`, a background LibreChat title lookup occasionally
-returned 404 within LibreChat. It did not interrupt generation. The live test
-used a temporary network, a private database and a simulated LibreChat text
-extraction service. Only the proxy had upstream credentials.
-
-For an **offline** check, run the command below from this directory with the
-image already available. [verify.cjs](verify.cjs) checks the schema and
-intercepts requests in memory to verify the API, authorization, model and tools.
-Run it again with the optional preset uncommented to check Python too.
+To check the presets **offline**, run from this directory with the image installed.
 
 ```sh
 docker run --rm -i --network none --entrypoint node \
@@ -138,18 +69,10 @@ docker run --rm -i --network none --entrypoint node \
   eptm/librechat:v0.8.8-v2 - < verify.cjs
 ```
 
-## Billing, isolation and production checks
+## Before production
 
-[LibreChat's tokenConfig](https://www.librechat.ai/docs/configuration/librechat_yaml/object_structure/custom_endpoint#tokenconfig)
-sets static rates per model. A single rate for `auto` cannot match all selected
-providers, Decisions charges, cache prices and tool sessions. These examples
-leave it unset. AutoLLM relays the real model and usage. In the observed streaming
-Chat requests LibreChat omitted `stream_options.include_usage`, so usage may be
-missing. Never interpret missing counts as free usage.
-
-Before enforcing quotas, compare test-user balances and transaction records
-with proxy usage and provider statements across models, cached turns, tools and
-cancellation. Test a limit crossing and confirm access is denied as required.
-Block production if required EPTM quotas are unverified or ineffective. All
-users of the service token share a provider trust boundary. Restrict it to the
-server, enforce user access in LibreChat and keep independent tenants separate.
+Enforce user access in LibreChat. A static rate for `auto` cannot capture model,
+cache, routing and tool costs. Streaming Chat can omit usage. Compare balances
+with provider charges and test that exceeding a quota blocks access. **Keep
+production blocked until required quotas work.** See [verified scenarios and
+gaps](../../docs/validation.md#librechat).
