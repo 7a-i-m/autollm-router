@@ -260,3 +260,112 @@ async def test_unknown_resources_and_disallowed_paths_are_local(service):
             ).status_code == 400
         assert (await c.post("/v1/files", json={})).status_code == 400
         assert (await c.post("/v1/containers", json={"file_ids": ["fake"]})).status_code == 400
+
+
+async def test_approval_and_cache_comparison_stay_with_issuer(service):
+    calls = []
+    approval = {
+        "type": "mcp_approval_request",
+        "id": "mcpr_1",
+        "name": "lookup",
+        "server_label": "demo",
+        "arguments": "{}",
+    }
+
+    def handle(request):
+        if request.url.path.endswith("/decisions"):
+            return choice("two" if calls else "one")
+        calls.append(request.headers["authorization"])
+        if len(calls) == 1:
+            return httpx.Response(200, json={"id": "resp_a", "output": [approval]})
+        return httpx.Response(200, json={"id": f"resp_{len(calls)}", "output": []})
+
+    request = {"model": "auto", "input": "Look up the record."}
+    approval_result = {
+        "type": "mcp_approval_response",
+        "approval_request_id": "mcpr_1",
+        "approve": True,
+    }
+    comparison = {"prompt_cache_options": {"comparison_response_id": "resp_a"}}
+    async with service(handle) as client:
+        for fields in ({}, {"input": [approval_result]}, comparison, {}):
+            response = await client.post("/v1/responses", json=request | fields)
+            assert response.is_success
+        assert calls == ["Bearer first-key"] * 3 + ["Bearer second-key"]
+        # Neither field may bypass unknown or conflicting ownership checks.
+        for fields in (
+            {"input": [approval_result | {"approval_request_id": "unknown"}]},
+            {"prompt_cache_options": {"comparison_response_id": "unknown"}},
+            {"previous_response_id": "resp_4", "input": [approval_result]},
+            {"previous_response_id": "resp_4", **comparison},
+        ):
+            response = await client.post("/v1/responses", json=request | fields)
+            assert response.status_code == 400
+        assert len(calls) == 4
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_chat_custom_tool_roundtrip(service, stream):
+    call = {"id": "c1", "type": "custom", "custom": {"name": "demo", "input": "hello"}}
+    message = {"role": "assistant", "tool_calls": [call]}
+
+    def handle(request):
+        assert request.headers["authorization"] == "Bearer first-key"
+        if json.loads(request.content).get("stream"):
+            delta = {"choices": [{"delta": message}]}
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=f"data: {json.dumps(delta)}\n\ndata: [DONE]\n\n".encode(),
+            )
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    messages: list[dict] = [{"role": "user", "content": "Run demo"}]
+    tools = [{"type": "custom", "custom": {"name": "demo"}}]
+    request = {"model": "auto", "messages": messages, "tools": tools}
+    async with service(handle) as client:
+        endpoint = "/v1/chat/completions"
+        response = await client.post(endpoint, json=request | {"stream": stream})
+        assert response.is_success and "c1" in response.text
+        messages.extend([message, {"role": "tool", "tool_call_id": "c1", "content": "ok"}])
+        assert (await client.post(endpoint, json=request)).is_success
+
+
+async def test_citation_visible_at_part_done(service):
+    annotation = {
+        "type": "container_file_citation",
+        "container_id": "cntr_a",
+        "file_id": "file_a",
+        "filename": "chart.png",
+        "start_index": 0,
+        "end_index": 8,
+    }
+    frame = {
+        "type": "response.content_part.done",
+        "item_id": "msg_a",
+        "content_index": 0,
+        "output_index": 0,
+        "sequence_number": 2,
+        "part": {"type": "output_text", "text": "Download", "annotations": [annotation]},
+    }
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield f"data: {json.dumps(frame)}\n\n".encode()
+            # The client can download as soon as this part arrives, before response.completed.
+            download = await client.get("/v1/containers/cntr_a/files/file_a/content")
+            assert download.content == b"chart"
+            yield b'data: {"type":"response.completed"}\n\n'
+
+    def handle(request):
+        if request.url.path.endswith("/decisions"):
+            return choice("one")
+        assert request.headers["authorization"] == "Bearer first-key"
+        if request.method == "GET":
+            return httpx.Response(200, content=b"chart")
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Stream())
+
+    async with service(handle) as client:
+        payload = {"model": "auto", "input": "Plot this.", "stream": True}
+        response = await client.post("/v1/responses", json=payload)
+        assert "file_a" in response.text and "response.completed" in response.text

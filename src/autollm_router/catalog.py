@@ -217,12 +217,9 @@ def _requirements(payload: dict, endpoint: str) -> tuple[set[str], int]:
     include = payload.get("include")
     if isinstance(include, list) and "reasoning.encrypted_content" in include:
         required.add("state")
-    if (
-        payload.get("functions")
-        or payload.get("function_call")
-        or payload.get("parallel_tool_calls")
-    ):
+    if payload.get("functions") or payload.get("function_call"):
         required.add("function")
+    needs_tool = bool(payload.get("parallel_tool_calls"))
     if payload.get("audio") or payload.get("modalities") not in (None, ["text"]):
         required.add("non-text output")
     reasoning = payload.get("reasoning")
@@ -257,12 +254,23 @@ def _requirements(payload: dict, endpoint: str) -> tuple[set[str], int]:
     text(items)
     for message in _objects(items):
         kind = message.get("type")
-        if (
-            kind in ("function_call", "function_call_output")
-            or message.get("tool_calls")
-            or message.get("role") == "tool"
-        ):
+        if kind in ("function_call", "function_call_output") or message.get("role") == "function":
             required.add("function")
+        if kind in ("custom_tool_call", "custom_tool_call_output"):
+            required.add("custom")
+            text(message.get("input"))
+        # Chat puts the arguments inside the tool call, unlike Responses.
+        # A role=tool result can belong to either kind of Chat tool.
+        if message.get("role") == "tool":
+            needs_tool = True
+        if isinstance(legacy := message.get("function_call"), dict):
+            required.add("function")
+            text(legacy.get("arguments"))
+        for call in _objects(message.get("tool_calls")):
+            tool = "custom" if call.get("type") == "custom" else "function"
+            required.add(tool)
+            if isinstance(details := call.get(tool), dict):
+                text(details.get("input" if tool == "custom" else "arguments"))
         if kind in ("item_reference", "reasoning") or message.get("encrypted_content"):
             required.add("state")
         if kind == "code_interpreter_call":
@@ -283,4 +291,6 @@ def _requirements(payload: dict, endpoint: str) -> tuple[set[str], int]:
                 required.add("files")
             elif kind in ("input_audio", "input_video", "audio", "video"):
                 required.add("unsupported modality")
+    if needs_tool and "custom" not in required:
+        required.add("function")
     return required, size

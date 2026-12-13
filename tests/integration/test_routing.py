@@ -118,18 +118,24 @@ async def test_no_compatible_fallback(service):
     assert calls == ["/edge/decisions"]
 
 
-async def test_inaccessible_document_uses_fallback_without_decision(service):
+@pytest.mark.parametrize("with_history", [False, True])
+async def test_inaccessible_document_uses_fallback_without_decision(service, with_history):
     def handle(request):
         pytest.fail(f"Unexpected request to {request.url.path}")
 
+    messages = []
+    if with_history:
+        messages.extend(
+            [{"role": "user", "content": "Hello"}, {"role": "assistant", "content": "Hi"}]
+        )
+    messages.append({"role": "user", "content": [{"type": "input_file", "file_data": "data:x"}]})
     async with service(handle) as client:
         result = await client.post(
             "/v1/route",
             json={
                 "model": "auto",
-                "input": [
-                    {"role": "user", "content": [{"type": "input_file", "file_data": "data:x"}]}
-                ],
+                "input": messages,
+                "instructions": "Be concise." if with_history else "",
             },
         )
     assert result.json()["configuration"] == "two"
@@ -365,3 +371,21 @@ async def test_decision_rejection_does_not_generate(service, status):
         result = await client.post("/v1/responses", json=REQUEST)
     assert calls == ["/edge/decisions"]
     assert result.status_code == (400 if status == 200 else status)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_unreadable_decision_rejection_does_not_generate(service, status):
+    class InterruptedBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"{"
+            raise httpx.ReadTimeout("Response stalled")
+
+    def handle(request):
+        assert request.url.path == "/edge/decisions"
+        if status == 401:
+            return httpx.Response(status, content=b"x" * ((1 << 20) + 1))
+        return httpx.Response(status, stream=InterruptedBody())
+
+    async with service(handle) as client:
+        result = await client.post("/v1/responses", json=REQUEST)
+    assert result.status_code == status

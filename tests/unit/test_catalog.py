@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from autollm_router.catalog import load_catalog
+from autollm_router.catalog import _requirements, load_catalog
 from autollm_router.config import DEFAULT_POLICY, Config, Provider, load_config
 from autollm_router.decision import prompt
 
@@ -169,6 +169,25 @@ def test_secrets_are_required_and_distinct(minimal, catalog, monkeypatch):
 def test_unknown_capabilities_are_conservative(payload, catalog, minimal):
     config = load_config(minimal, catalog)
     assert set(catalog.exclusions(config, "chat/completions", payload)) == set(config.models)
+
+
+@pytest.mark.parametrize(
+    "kind, call",
+    [
+        ("function", {"tool_calls": [{"type": "function", "function": {"arguments": "x" * 4000}}]}),
+        ("custom", {"tool_calls": [{"type": "custom", "custom": {"input": "x" * 4000}}]}),
+        ("function", {"function_call": {"arguments": "x" * 4000}}),
+    ],
+)
+def test_chat_history_counts_arguments_and_preserves_tool_kind(kind, call):
+    messages = [
+        {"role": "assistant", **call},
+        {"role": "tool", "content": "ok"},
+        {"role": "user", "content": "Next"},
+    ]
+    required, size = _requirements({"messages": messages}, "chat/completions")
+    assert required == {kind}
+    assert size == 4006
 
 
 @pytest.mark.parametrize("filename", ["autollm.example.yaml", "autollm.mixed.example.yaml"])

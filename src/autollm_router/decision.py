@@ -49,7 +49,7 @@ def evidence(payload: dict) -> str | None:
     """Build a bounded description of the task for the decision provider.
 
     Spend the byte budget on the latest user message first, then instructions,
-    tools and recent history. Return None when only descriptors are available.
+    tools and recent history. A file-only turn needs a compatible fallback.
     """
     messages = payload.get("messages", payload.get("input", []))
     if isinstance(messages, str):
@@ -88,6 +88,10 @@ def evidence(payload: dict) -> str | None:
     latest = next((x for x in items if x.get("role") == "user"), None)
     if latest:
         message(latest)
+        # Prior turns and system instructions cannot reveal the contents of an
+        # attachment. Require task text from this turn before adding context.
+        if not any(part.startswith("user:") for part in parts):
+            return None
     add("instructions", payload.get("instructions"), 4096)
     for tool in payload.get("tools") or []:
         if isinstance(tool, dict):
@@ -152,6 +156,7 @@ async def decide(
     answer: dict[str, Any] = {}
     selected = None
     usage = None
+    rejection = None
     try:
         # The routing deadline covers both receiving headers and reading the body.
         async with asyncio.timeout(DECISION_TIMEOUT):
@@ -160,12 +165,16 @@ async def decide(
                 "decisions",
                 payload={"model": model.model, "questions": [question], "input": data},
             )
+            # A failed read of optional usage must never turn a known 4xx
+            # rejection into permission to send the request for generation.
+            if response.is_client_error and response.status_code not in (408, 429):
+                rejection = Error("Decision provider rejected the request", response.status_code)
             try:
                 body = await read_limited(response, 1 << 20)
                 if not response.is_success:
                     usage = error_usage(body)
-                    if response.is_client_error and response.status_code not in (408, 429):
-                        raise Error("Decision provider rejected the request", response.status_code)
+                    if rejection:
+                        raise rejection
                     return None, "decision_http_error"
                 result = json.loads(body)
             finally:
@@ -189,14 +198,17 @@ async def decide(
                     return selected, ""
         return None, "invalid_decision"
     except (TimeoutError, httpx.TimeoutException):
-        return None, "decision_timeout"
+        reason = "decision_timeout"
     except Error as exc:
         if exc.status < 500:
             raise
-        return None, "decision_error"
+        reason = "decision_error"
     except (httpx.HTTPError, ValueError, RecursionError):
-        return None, "decision_error"
+        reason = "decision_error"
     finally:
         trace.decision_time = monotonic() - started
         trace.decision(selected, answer.get("confidence"), probabilities(answer, eligible))
         trace.record_usage("decision", usage)
+    if rejection:
+        raise rejection
+    return None, reason

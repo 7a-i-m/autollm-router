@@ -104,6 +104,9 @@ class Affinity:
         owners: set[Owner] = set()
         if (previous := payload.get("previous_response_id")) is not None:
             owners.add(self.get("response", previous))
+        cache = payload.get("prompt_cache_options")
+        if isinstance(cache, dict) and cache.get("comparison_response_id") is not None:
+            owners.add(self.get("response", cache["comparison_response_id"]))
         conv = payload.get("conversation")
         if conv is not None:
             owners.add(self.get("conversation", conv.get("id") if isinstance(conv, dict) else conv))
@@ -162,6 +165,9 @@ class Affinity:
                     owners.add(self.get("item", item["id"]))
                 if item.get("call_id"):
                     owners.add(self.get("call", item["call_id"]))
+                # An MCP approval answers the original request item by ID.
+                if item.get("approval_request_id") is not None:
+                    owners.add(self.get("item", item["approval_request_id"]))
         # Only Chat tool calls since the latest user message pin the current
         # turn. File and encrypted-state constraints above still apply to history.
         messages = payload.get("messages", [])
@@ -214,9 +220,9 @@ class Affinity:
             "message",
             "delta",
             "content",
+            "part",
             "annotations",
             "annotation",
-            "tool_calls",
             "results",
             "data",
         )
@@ -225,11 +231,14 @@ class Affinity:
             if node is not response and node is not data:
                 self.add("item", node.get("id"), pin)
             self.add("item", node.get("item_id"), pin)
-            # Responses uses call_id for tool results. Chat Completions uses
-            # the id of a function in the assistant's tool_calls list.
+            if typ == "mcp_call":
+                self.add("item", node.get("approval_request_id"), pin)
             self.add("call", node.get("call_id"), pin)
-            if typ == "function" or ("function" in node and "id" in node):
-                self.add("call", node.get("id"), pin)
+            # Chat can stream an ID before the tool's type or arguments arrive.
+            if isinstance(node.get("tool_calls"), list):
+                for call in node["tool_calls"]:
+                    if isinstance(call, dict):
+                        self.add("call", call.get("id"), pin)
             if isinstance(node.get("encrypted_content"), str):
                 self.add("encrypted state", digest(node["encrypted_content"]), pin)
             container = node.get("container_id")
