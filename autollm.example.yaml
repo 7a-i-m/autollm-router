@@ -1,29 +1,38 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-model_name: auto
-prometheus: true
+# Copy to autollm.yaml and restart the router after edits.
+# Set two distinct keys in .env: AUTOLLM_API_KEY for clients and OPENAI_API_KEY for OpenAI.
+model_name: auto  # The only model name clients can request.
+prometheus: true  # Expose /metrics with AUTOLLM_API_KEY. Set false to disable collection.
 
-# The router appends this policy after the eligible model descriptions.
-# Omit it for the default shown below, or set custom_prompt: "" to clear it.
+# This policy follows the fixed routing rules and eligible model descriptions.
+# It guides selection only. Omit custom_prompt for the default shown below
+# or set custom_prompt: "" to clear the policy.
 custom_prompt: >-
   Prefer the most cost-effective configuration without significantly
   compromising response quality.
 
+# Each provider names one account. Reuse its name in the provider fields below.
 providers:
   openai:
-    base_url: https://api.openai.com/v1
-    api_key_env: OPENAI_API_KEY
+    base_url: https://api.openai.com/v1  # Include the API version. The router adds the endpoint.
+    api_key_env: OPENAI_API_KEY  # Environment variable name. Keep the actual key in .env.
 
+# When several candidates qualify, the router asks this model to choose one
+# via POST /decisions. A single eligible candidate skips this paid call.
 decision_model:
   provider: openai
   model: gpt-6-luna
 
+# Each entry pairs a provider's model ID with a fixed reasoning effort.
+# Names like "normal" are internal labels. Use description to explain when to pick each one.
+# The configured effort replaces the client's. Use null or omit it for the provider default.
 models:
   lowcost:
     provider: openai
     model: gpt-6-luna
-    reasoning_effort: none
+    reasoning_effort: none  # Explicitly request no reasoning.
     description: Short answers, simple rewrites, and fact extraction.
 
   normal:
@@ -38,4 +47,6 @@ models:
     reasoning_effort: high
     description: Difficult proofs, complex debugging, and planning under competing constraints.
 
+# On a decision timeout or invalid choice, use the first eligible name in order.
+# An explicit refusal stops the request. "premium" can be selected but is never a fallback.
 fallback: [normal, lowcost]

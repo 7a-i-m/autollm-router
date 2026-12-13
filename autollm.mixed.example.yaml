@@ -1,36 +1,49 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-model_name: auto
-prometheus: true
+# Copy to autollm.yaml, replace the local URL and model ID, then restart the router.
+# Set two distinct keys in .env: AUTOLLM_API_KEY for clients and OPENAI_API_KEY for OpenAI.
+model_name: auto  # The only model name clients can request.
+prometheus: true  # Expose /metrics with AUTOLLM_API_KEY. Set false to disable collection.
 
-# OpenAI Decisions still receives task text when choosing between providers.
+# This policy follows the fixed routing rules and eligible model descriptions.
+# It guides selection only. Requests can still go to OpenAI.
 custom_prompt: Prefer local generation when both models can answer equally well.
 
+# Each provider names one account or server. Include the API version in its base URL.
 providers:
   hosted:
     base_url: https://api.openai.com/v1
-    api_key_env: OPENAI_API_KEY
-  # Replace the local URL and model ID with those of your private Chat server.
+    api_key_env: OPENAI_API_KEY  # Environment variable name. Keep the actual key in .env.
+
+  # Use a hostname reachable from the router. Here "vllm" is a Docker service name.
+  # If the server requires a key, add api_key_env: LOCAL_API_KEY and set it in .env.
   local:
     base_url: http://vllm:8000/v1
 
+# When both candidates qualify, OpenAI Decisions receives task text even if
+# the local model ultimately answers. A single eligible candidate skips this call.
 decision_model:
   provider: hosted
   model: gpt-6-luna
 
+# "remote" and "text" are internal names. Each provider refers to an entry above.
+# Use description to tell the decision model which tasks each candidate handles best.
 models:
   remote:
     provider: hosted
     model: gpt-6-luna
-    reasoning_effort: none
+    reasoning_effort: none  # Request no reasoning regardless of the client's setting.
     description: Multi-step analysis, code review, and detailed explanations.
 
+  # Models absent from the catalog qualify only for basic text Chat Completions.
+  # Responses and tool calls need explicit capabilities in the catalog.
   text:
     provider: local
-    model: my-local-model
-    reasoning_effort: null  # Leave effort to the provider.
+    model: my-local-model  # Replace with the exact model ID served by your local API.
+    reasoning_effort: null  # Strip the client's effort and use the server default.
     description: Short summaries, routine questions, and simple text edits.
 
-# Put the hosted account first for file uploads and container creation.
+# On a decision timeout or invalid choice, use the first eligible name in order.
+# New files and containers use the first capable account. Existing IDs stay with their owner.
 fallback: [remote, text]
