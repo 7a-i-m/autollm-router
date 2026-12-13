@@ -39,6 +39,15 @@ dev = [
 requires = ["uv_build>=0.9,<0.12"]
 build-backend = "uv_build"
 
+[tool.uv.build-backend]
+source-include = [
+    "autollm.example.yaml", "autollm.mixed.example.yaml", ".env.example",
+    "uv.lock", "REUSE.toml",
+    "Dockerfile", ".dockerignore", "compose.yaml", ".pre-commit-config.yaml",
+    ".github/workflows/ci.yml", "docs/*.md", "docs/*.svg",
+    "tests/**/*.py", "tests/**/*.md", "tests/**/*.yaml", "tests/container.sh",
+]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

@@ -35,6 +35,11 @@ jobs:
       - if: matrix.python == '3.13'
         run: uv run --locked python -m tests.load.run
       - run: uv build --no-sources
+      - name: Verify quick-start files in the source archive
+        if: matrix.python == '3.13'
+        run: |
+          tar -tzf dist/*.tar.gz --wildcards '*/.env.example' '*/autollm.example.yaml' \
+            '*/autollm.mixed.example.yaml' '*/docs/icon.svg' '*/docs/routing.svg'
 
   container:
     runs-on: ubuntu-latest
