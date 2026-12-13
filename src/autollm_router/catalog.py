@@ -130,8 +130,6 @@ class Catalog(Settings):
                 excluded[name] = "unsupported Chat function calling at configured effort"
             elif sampling and not _allowed(cap.sampling_efforts, effort):
                 excluded[name] = "unsupported sampling parameter at configured effort"
-            elif payload.get("service_tier") in cap.unsupported_tiers:
-                excluded[name] = "unsupported service tier"
             elif cap.max_output and output > cap.max_output:
                 excluded[name] = "output limit"
             elif (cap.max_input and estimated_input > cap.max_input) or (

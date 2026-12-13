@@ -19,25 +19,26 @@ from .monitoring import Trace
 from .provider import Error, Provider, error_usage, read_limited
 
 
-def rewrite(payload: dict, endpoint: str, model: Model) -> dict:
-    """Apply the configured model and effort to a copy of the client's payload.
+def _apply_setting(body: dict, key: str, value: str | None) -> None:
+    """Use only the configured value. Omit the field to request the provider default."""
+    if value is None:
+        body.pop(key, None)
+    else:
+        body[key] = value
 
-    An absent effort lets the provider use its default, so any client override
-    must be removed. The string "none" is an explicit upstream setting.
-    """
+
+def rewrite(payload: dict, endpoint: str, model: Model) -> dict:
+    """Apply the candidate's model, tier and effort to a fresh copy for each attempt."""
     result = {**payload, "model": model.model}
+    _apply_setting(result, "service_tier", model.service_tier)
     effort = model.reasoning_effort
     if endpoint == "chat/completions":
-        result.pop("reasoning_effort", None)
-        if effort is not None:
-            result["reasoning_effort"] = effort
+        _apply_setting(result, "reasoning_effort", effort)
     elif effort is not None or isinstance(payload.get("reasoning"), dict):
         # Copy the nested object too. A fallback starts from the same original
         # payload and must preserve sibling fields such as reasoning.summary.
         reasoning = dict(payload.get("reasoning") or {})
-        reasoning.pop("effort", None)
-        if effort is not None:
-            reasoning["effort"] = effort
+        _apply_setting(reasoning, "effort", effort)
         result["reasoning"] = reasoning
     return result
 

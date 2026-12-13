@@ -4,7 +4,8 @@
 # <img src="docs/icon.svg" alt="" width="40" height="40" align="top"> AutoLLM Router
 
 Use `auto` for OpenAI-compatible Chat Completions and Responses. AutoLLM selects
-the model and reasoning effort, then relays the reply with the actual model ID.
+the model, reasoning effort and service tier, then relays the reply with the
+actual model ID.
 
 [Quick start](#quick-start) · [Design](docs/architecture.md) ·
 [Tests](docs/validation.md) · [Original spec](docs/AutoLLM-SPEC-v1.5.md)
@@ -72,7 +73,7 @@ Chat usage, include `"stream_options":{"include_usage":true}`.
 
 Clients request `auto`. Each entry under `models` in `autollm.yaml` is a
 candidate. **Every candidate requires a nonblank `description`**, even if
-there is only one. You can list the same model with different reasoning efforts.
+there is only one. You can list the same model with different efforts or tiers.
 
 ```yaml
 providers:
@@ -83,6 +84,7 @@ models:
     provider: openai
     model: gpt-6-luna
     reasoning_effort: none
+    service_tier: fast
     description: Extract a stated fact or rephrase a short passage.
   reasoned:
     provider: openai
@@ -91,6 +93,16 @@ models:
     description: Compare conflicting figures or calculate a result across several steps.
 fallback: [reasoned, quick]
 ```
+
+**AutoLLM ignores client-supplied effort and service tier.** Set
+`reasoning_effort` and `service_tier` per candidate. Omit either field or set
+it to `null` to use the provider default. An effort of `none` explicitly turns
+reasoning off.
+
+Service tiers affect latency and price. The [catalog](src/autollm_router/model_catalog.yaml)
+lists known exceptions under `unsupported_tiers`. For example, Luna supports
+`fast` and `flex`. Configuring [`ultrafast`](https://developers.openai.com/api/docs/guides/ultrafast-mode)
+for Luna stops the router at startup.
 
 See the annotated [OpenAI](autollm.example.yaml) and
 [OpenAI + local Chat](autollm.mixed.example.yaml) examples. Each provider
@@ -107,15 +119,13 @@ servers and omit `api_key_env` for an unauthenticated local server.
    to `POST /decisions`. The `decision_model` compares the task with the
    descriptions and your routing policy, then returns one eligible name.
    Confidence is diagnostic only.
-3. **Generate.** The selected name fixes the provider, model and effort.
-   AutoLLM replaces the client's model and effort, leaving the rest of the
-   request intact. An omitted or null effort uses the provider default.
-   `none` explicitly requests no reasoning.
+3. **Generate.** AutoLLM applies the chosen candidate's model, effort and tier
+   and sends the rest of the request unchanged to its provider.
 
 If task text is missing, Decisions times out or the choice is invalid, AutoLLM
 uses the first eligible entry in `fallback`. An explicit refusal stops the
 request. Generation can retry once on a connection failure before sending or
-an HTTP 429. Streams are never replayed.
+an HTTP 429. A retry uses the fallback's own settings. Streams are never replayed.
 
 ### Write descriptions that distinguish the choices
 
@@ -125,13 +135,14 @@ and tax” fits `reasoned`. Names and YAML order carry no built-in ranking.
 
 The [routing prompt](src/autollm_router/router_prompt.txt) starts with fixed
 selection rules. AutoLLM then lists eligible entries in YAML order, including
-the effort when set. Here is the entry for `quick`.
+the effort and tier when set. Here is the entry for `quick`.
 
 ```text
 - quick:
   Provider: openai
   Model: gpt-6-luna
   Reasoning effort: none
+  Service tier: fast
   Description: Extract a stated fact or rephrase a short passage.
 ```
 
@@ -153,7 +164,7 @@ in a separate `input` field. Routing instructions never enter the generation pro
 AutoLLM looks up each candidate by provider `base_url` and exact `model` ID in
 the [catalog](src/autollm_router/model_catalog.yaml). **The router still starts
 if the pair is missing.** That candidate qualifies only for plain text
-`/v1/chat/completions`. The provider checks token limits and reasoning effort.
+`/v1/chat/completions`. The provider checks token limits, effort and tier.
 
 For example, in the [mixed configuration](autollm.mixed.example.yaml), even
 a text-only `/v1/responses` request goes to `remote`. AutoLLM also excludes

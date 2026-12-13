@@ -49,6 +49,9 @@ destinations:
         efforts: &efforts_with_none [none, low, medium, high, xhigh, max]
         chat_function_efforts: [none]
         sampling_efforts: [none]
+        # List only tiers the provider rules out for this model. AutoLLM
+        # rejects these values in autollm.yaml at startup.
+        unsupported_tiers: [ultrafast]
         context: 1050000
         max_output: 128000
       gpt-6.1-terra:

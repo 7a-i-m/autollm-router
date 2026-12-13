@@ -39,7 +39,7 @@ async def test_decision_contract(service, endpoint, caplog):
     else:
         body.update(messages=[{"role": "user", "content": "Choose two!"}], reasoning_effort="high")
     async with service(handle, custom_prompt="Use {model_list}") as c:
-        r = await c.post("/v1/" + endpoint, json=body)
+        r = await c.post("/v1/" + endpoint, json={**body, "service_tier": "client-only"})
         assert r.json() == {"model": "real-v1", "unknown": 42}
         metrics = (await c.get("/metrics")).text
         assert 'autollm_decision_confidence_count{configuration="one"} 1.0' in metrics
@@ -47,6 +47,7 @@ async def test_decision_contract(service, endpoint, caplog):
     assert str(first.url) == "https://decision.example/edge/decisions"
     assert first.headers["authorization"] == "Bearer choice-key"
     data = json.loads(first.content)
+    assert "service_tier" not in data and b"client-only" not in first.content
     (question,) = data["questions"]
     assert question["name"] == "route" and question["type"] == "choice"
     names = ["one", "two"] + ([] if endpoint == "responses" else ["other"])

@@ -31,11 +31,13 @@ decision_model:
 # and limits in src/autollm_router/model_catalog.yaml by provider base_url and
 # exact model ID. "remote" and "text" are internal labels.
 # Each candidate needs a description of the tasks it handles best.
+# AutoLLM ignores client effort and tier. Omit either or set it to null for the provider default.
 models:
   remote:
     provider: hosted
     model: gpt-6-luna
-    reasoning_effort: none  # Request no reasoning regardless of the client's setting.
+    reasoning_effort: none  # Explicitly request no reasoning.
+    # service_tier: fast  # Optional. Check provider pricing before enabling.
     description: Multi-step analysis, code review, and detailed explanations.
 
   # The bundled catalog has no entry for my-local-model at http://vllm:8000/v1.
@@ -50,7 +52,7 @@ models:
   text:
     provider: local
     model: my-local-model  # Replace with the exact model ID served by your local API.
-    reasoning_effort: null  # Strip the client's effort and use the server default.
+    reasoning_effort: null
     description: Short summaries, routine questions, and simple text edits.
 
 # On a decision timeout or invalid choice, use the first eligible name in order.

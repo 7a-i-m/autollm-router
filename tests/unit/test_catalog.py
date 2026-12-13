@@ -43,6 +43,7 @@ def test_defaults_and_unknown_models(minimal, catalog):
     assert config.providers["local"].api_key_env is None
     assert list(config.models) == ["first", "second"]
     assert config.models["first"].reasoning_effort is None
+    assert config.models["first"].service_tier is None
     assert config.models["second"].reasoning_effort == "high"
     assert catalog.exclusions(config, "chat/completions", {"stream": True, "new": 42}) == {}
     assert set(catalog.exclusions(config, "responses", {})) == set(config.models)
@@ -76,6 +77,8 @@ def test_invalid_settings(change, minimal, catalog):
     "item",
     [
         "provider: local, model: x, reasoning_effort: [high, low]",
+        "provider: local, model: x, service_tier: [fast, flex]",
+        "provider: local, model: x, service_tier: ' '",
         "provider: local, model: x, api_key: secret",
         "provider: wrong, model: x",
         "provider: local, model: ' '",
@@ -234,12 +237,9 @@ def test_packaged_catalog_and_example(monkeypatch, catalog, minimal):
     url = config.providers["openai"].base_url
     assert catalog.supports(url, "containers")
     assert catalog.lookup("https://other.test/v1", "gpt-6-luna") is None
-    for payload in (
-        {"temperature": 0},
-        {"tools": [{"type": "function"}]},
-        {"service_tier": "flex"},
-    ):
+    for payload in ({"temperature": 0}, {"tools": [{"type": "function"}]}):
         assert set(catalog.exclusions(config, "chat/completions", payload)) == {"normal", "premium"}
+    assert not catalog.exclusions(config, "chat/completions", {"service_tier": "flex"})
     assert not catalog.exclusions(config, "responses", {"tools": [{"type": "function"}]})
     assert not catalog.exclusions(config, "responses", {"tools": [{"type": "code_interpreter"}]})
     assert set(catalog.exclusions(config, "responses", {"max_output_tokens": 128001})) == set(
@@ -249,6 +249,30 @@ def test_packaged_catalog_and_example(monkeypatch, catalog, minimal):
         path.read_text().replace("reasoning_effort: medium", "reasoning_effort: none")
     )
     with pytest.raises(ValueError, match="effort"):
+        load_config(minimal, catalog)
+
+
+@pytest.mark.parametrize(
+    "model,allowed,blocked",
+    [
+        ("gpt-6-luna", "flex", "ultrafast"),
+        ("gpt-6.1-terra", "flex", "ultrafast"),
+        ("gpt-6.2-sol", "ultrafast", "flex"),
+        ("gpt-6.2-astra", "ultrafast", "flex"),
+        ("gpt-6.3-astra", "fast", "ultrafast"),
+    ],
+)
+def test_configured_service_tier_checked_at_startup(minimal, catalog, model, allowed, blocked):
+    data = yaml.safe_load(MINIMAL)
+    data["providers"]["local"]["base_url"] = "https://api.openai.com/v1"
+    candidate = data["models"]["first"]
+    candidate.update(model=model, service_tier=allowed)
+    minimal.write_text(yaml.safe_dump(data))
+    assert load_config(minimal, catalog).models["first"].service_tier == allowed
+
+    candidate["service_tier"] = blocked
+    minimal.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError, match="Unsupported service tier for configuration first"):
         load_config(minimal, catalog)
 
 

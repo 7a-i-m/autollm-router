@@ -342,6 +342,7 @@ class Trace:
                     "provider": provider,
                     "model": model,
                     "effort": effort,
+                    "configured_service_tier": candidate.service_tier if candidate else None,
                     "decision_provider": config.decision_model.provider,
                     "decision_model": config.decision_model.model,
                     "choice": self.choice,

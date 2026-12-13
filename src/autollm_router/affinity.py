@@ -25,7 +25,7 @@ class Owner:
     """Describe where a resource can be used.
 
     `provider` identifies a configured account. A `configuration` pins the
-    model and effort for an ongoing turn. A container file also records its
+    model, effort and tier for an ongoing turn. A container file also records its
     `parent` container so a download must match both IDs.
     """
 
