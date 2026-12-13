@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
+# SPDX-License-Identifier: GPL-3.0-only
+
+services:
+  autollm-router:
+    build: .
+    env_file: .env
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./autollm.yaml:/app/autollm.yaml:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
