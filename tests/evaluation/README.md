@@ -9,12 +9,13 @@ estimate quality or savings.
 
 **This command makes paid requests.** Set `OPENAI_API_KEY` in `.env` for a
 project with a spending limit.
-The example can make 20 generation calls, five Decisions calls and up to five
-extra generation attempts on fallback.
+The [Luna configuration](../lowcost.yaml) compares reasoning efforts `none`
+and `low`. Five cases make 15 generation calls and five Decisions calls,
+plus at most five fallback attempts.
 
 ```sh
 uv run --env-file .env python -m tests.evaluation.evaluate --live \
-  --config autollm.example.yaml --fixed lowcost normal premium --standard normal
+  --config tests/lowcost.yaml --fixed quick reasoned --standard reasoned
 ```
 
 The harness runs each case through the router and each compatible fixed
@@ -34,7 +35,7 @@ capable. This order only affects evaluation. Choose `--standard` before testing
    or a `rubric` for blind human scoring. Weight accuracy, completeness,
    instructions and style out of 100. Define disqualifying errors and calibrate
    reviewers on separate data. Keep terminal recordings off during review.
-   Scores of **80 or higher** pass. HTTP failures score zero.
+   Scores of **80 or higher** pass. Failed, incomplete or empty answers score zero.
 4. Freeze the revision, catalog, policy, models and budgets. Save the report's
    configuration and case hashes. The harness shuffles runs per case with seed
    712. Provider load, caching and sampling can still vary.

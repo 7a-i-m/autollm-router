@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Keep all paid tests on Luna, including Decisions and any fallback.
+providers:
+  openai: {base_url: https://api.openai.com/v1, api_key_env: OPENAI_API_KEY}
+decision_model: {provider: openai, model: gpt-6-luna}
+
+models:
+  quick:
+    provider: openai
+    model: gpt-6-luna
+    reasoning_effort: none
+    description: Direct answers, short edits, and extraction.
+  reasoned:
+    provider: openai
+    model: gpt-6-luna
+    reasoning_effort: low
+    description: Calculations, code tracing, and tasks with interacting constraints.
+
+fallback: [quick]

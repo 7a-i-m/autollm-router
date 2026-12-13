@@ -24,12 +24,10 @@ async def live(monkeypatch, request):
     key = secrets.token_hex(32)
     monkeypatch.setenv("AUTOLLM_API_KEY", key)
     catalog = load_catalog()
-    config = load_config(Path("autollm.example.yaml"), catalog)
+    config = load_config(Path(__file__).parents[1] / "lowcost.yaml", catalog)
     if "interpreter" in request.fixturenames:
-        config.models = {
-            "lowcost": config.models["lowcost"].model_copy(update={"reasoning_effort": "low"})
-        }
-        config.fallback = ["lowcost"]
+        config.models = {"reasoned": config.models["reasoned"]}
+        config.fallback = ["reasoned"]
     app = create_app(config, catalog)
     async with (
         app.router.lifespan_context(app),
@@ -122,8 +120,8 @@ async def test_interpreter_chart_and_reuse(interpreter):
     citation = next(
         a
         for item in output
-        for part in item.get("content", [])
-        for a in part.get("annotations", [])
+        for part in item.get("content") or []
+        for a in part.get("annotations") or []
         if a["type"] == "container_file_citation"
     )
     cid = citation["container_id"]

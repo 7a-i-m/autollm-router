@@ -69,6 +69,25 @@ class Accounting(logging.Handler):
         self.entry = json.loads(record.getMessage())
 
 
+def answer_text(endpoint: str, data: dict) -> str:
+    """Extract completed answers only. Reasoning and tool items may have null content."""
+    if endpoint == "responses":
+        if data.get("status", "completed") != "completed":
+            return ""
+        return "".join(
+            part["text"]
+            for item in data.get("output") or []
+            if item.get("type", "message") == "message"
+            for part in item.get("content") or []
+            if part.get("type") == "output_text" and isinstance(part.get("text"), str)
+        )
+    choices = data.get("choices")
+    if not choices or choices[0].get("finish_reason", "stop") != "stop":
+        return ""
+    text = (choices[0].get("message") or {}).get("content")
+    return text if isinstance(text, str) else ""
+
+
 async def evaluate(
     config: Config,
     catalog: Catalog,
@@ -123,18 +142,10 @@ async def evaluate(
                 if entry is None:
                     raise RuntimeError("Missing proxy accounting log")
                 score = 0
-                if result.is_success:
-                    data = result.json()
-                    if case.endpoint == "responses":
-                        answer = "".join(
-                            part["text"]
-                            for item in data["output"]
-                            for part in item.get("content", [])
-                            if part["type"] == "output_text"
-                        )
-                    else:
-                        answer = data["choices"][0]["message"].get("content") or ""
-                    score = case.grade(answer)
+                if result.is_success and entry["result"] == "ok":
+                    answer = answer_text(case.endpoint, result.json())
+                    if answer.strip():
+                        score = case.grade(answer)
                 row[name] = {
                     "score": score,
                     "status": result.status_code,
@@ -237,7 +248,8 @@ def main():
     args = parser.parse_args()
     if args.standard not in args.fixed:
         parser.error("--standard must name a fixed configuration")
-    os.environ.setdefault("AUTOLLM_API_KEY", secrets.token_hex(32))
+    # The in-process client and proxy share a disposable key, even with a blank .env entry.
+    os.environ["AUTOLLM_API_KEY"] = secrets.token_hex(32)
     catalog = load_catalog(args.catalog)
     config = load_config(args.config, catalog)
     payload = args.cases.read_bytes()

@@ -9,7 +9,7 @@ import pytest
 import yaml
 from pydantic import TypeAdapter
 
-from autollm_router.catalog import Catalog
+from autollm_router.catalog import Catalog, load_catalog
 from autollm_router.config import Config
 
 from .evaluate import Case, evaluate, summary
@@ -94,3 +94,28 @@ async def test_evaluation(monkeypatch):
     report = summary(rows, fixed, "standard")
     assert report["savings_fraction"]["cases"] == len(cases) - 1
     assert report["oracle"]["priced_cases"] == len(cases) - 1
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "incomplete"])
+async def test_grade_only_completed_messages(monkeypatch, status):
+    monkeypatch.setenv("AUTOLLM_API_KEY", "test-service")
+    model = {"provider": "sim", "model": "gpt-6-luna"}
+    config = Config.model_validate(
+        {
+            "providers": {"sim": {"base_url": "https://api.openai.com/v1"}},
+            "decision_model": model,
+            "models": {"only": model},
+            "fallback": ["only"],
+        }
+    )
+
+    def simulate(request):
+        output = [
+            {"type": "reasoning", "content": None, "summary": []},
+            {"type": "message", "content": [{"type": "output_text", "text": "42"}]},
+        ]
+        return httpx.Response(200, json={"output": output, "status": status})
+
+    cases = [Case(id="math", payload={"input": "6*7"}, expected="42")]
+    rows = await evaluate(config, load_catalog(), cases, ["only"], httpx.MockTransport(simulate))
+    assert rows[0][None]["score"] == (100 if status == "completed" else 0)
