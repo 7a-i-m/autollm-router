@@ -6,12 +6,16 @@
 # generation rates are standard-tier USD per million tokens. A missing price
 # means the rate is unknown. Use zero only for a known free category.
 # https://developers.openai.com/api/docs/pricing
+# https://developers.openai.com/api/docs/guides/deployment-checklist
+# https://developers.openai.com/api/docs/guides/ultrafast-mode
 # https://developers.openai.com/api/docs/guides/decisions#pricing-and-availability
 # https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra
 # https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6-astra
 # https://developers.openai.com/api/docs/models/gpt-6-luna
+# https://developers.openai.com/api/docs/models/gpt-6.1-terra
 # https://developers.openai.com/api/docs/models/gpt-6.2-sol
 # https://developers.openai.com/api/docs/models/gpt-6.2-astra
+# https://developers.openai.com/api/docs/models/gpt-6.3-astra
 as_of: "2026-12-13"
 destinations:
   https://api.openai.com/v1:
@@ -48,7 +52,7 @@ destinations:
         # "efforts" validates configured values at startup. Feature-specific
         # lists narrow eligibility per request. [none] requires the literal
         # API effort "none", while [] disables the feature at every effort.
-        efforts: [none, low, medium, high, xhigh, max]
+        efforts: &efforts_with_none [none, low, medium, high, xhigh, max]
         chat_function_efforts: [none]
         sampling_efforts: [none]
         context: 1050000
@@ -78,11 +82,35 @@ destinations:
           long_cached_input: 0.02
           long_cache_write: 0.25
           long_cache_write_12h: 0.50
+      gpt-6.1-terra:
+        endpoints: [chat/completions, responses]
+        features: *features
+        responses_features: *responses_features
+        efforts: *efforts_with_none
+        # Terra requires Responses for tools even when reasoning is off.
+        chat_function_efforts: []
+        sampling_efforts: [none]
+        unsupported_tiers: [ultrafast]
+        context: 1050000
+        max_input: 922000
+        max_output: 128000
+        generation:
+          input: 1
+          output: 5
+          cached_input: 0.05
+          cache_write: 1.25
+          cache_write_12h: 2.50
+          long_context_threshold: 272000
+          long_input: 2
+          long_output: 7.50
+          long_cached_input: 0.10
+          long_cache_write: 2.50
+          long_cache_write_12h: 5
       gpt-6.2-sol:
         endpoints: [chat/completions, responses]
         features: *features
         responses_features: *responses_features
-        efforts: [low, medium, high, xhigh, max]
+        efforts: &reasoning_efforts [low, medium, high, xhigh, max]
         chat_function_efforts: []
         sampling_efforts: []
         unsupported_tiers: [flex]
@@ -105,14 +133,14 @@ destinations:
         endpoints: [chat/completions, responses]
         features: *features
         responses_features: *responses_features
-        efforts: [low, medium, high, xhigh, max]
+        efforts: *reasoning_efforts
         chat_function_efforts: []
         sampling_efforts: []
         unsupported_tiers: [flex]
         context: 1050000
         max_input: 922000
         max_output: 128000
-        generation:
+        generation: &astra_rates
           input: 8
           output: 40
           cached_input: 0.40
@@ -124,3 +152,20 @@ destinations:
           long_cached_input: 0.80
           long_cache_write: 20
           long_cache_write_12h: 40
+      gpt-6.3-astra:
+        endpoints: [chat/completions, responses]
+        features: *features
+        # Only Astra 6.3 supports video_read among the models listed here.
+        responses_features: [
+          summary, state, code_interpreter, web_search, web_search_preview,
+          web_search_preview_2025_03_11, file_search, image_generation, shell,
+          apply_patch, computer, mcp, tool_search, namespace, video_read
+        ]
+        efforts: *reasoning_efforts
+        chat_function_efforts: []
+        sampling_efforts: []
+        unsupported_tiers: [flex, ultrafast]
+        context: 1050000
+        max_input: 922000
+        max_output: 128000
+        generation: *astra_rates
