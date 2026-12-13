@@ -149,11 +149,24 @@ message, recent history, tool details and attachment types go in a separate
   Replace it with `custom_prompt: "Prefer accuracy for proofs."` or clear it
   with `custom_prompt: ""`.
 
+### When a model is missing from the catalog
+
+AutoLLM looks up each candidate by provider `base_url` and exact `model` ID in
+the [catalog](src/autollm_router/model_catalog.yaml). **The router still starts
+if the pair is missing.** That candidate qualifies only for plain text
+`/v1/chat/completions`. The provider checks token limits and reasoning effort.
+AutoLLM records reported tokens but cannot estimate the candidate's cost.
+
+For example, in the [mixed configuration](autollm.mixed.example.yaml), even
+a text-only `/v1/responses` request goes to `remote`. AutoLLM also excludes
+`text` for tools, images, files and structured output. These checks apply
+regardless of the description or `fallback` order. If no candidate
+qualifies, AutoLLM returns HTTP 400 before contacting a provider.
+
 ### Add a local model
 
-Unknown URL/model pairs support basic text Chat with unknown cost. To enable
-verified features, copy the [catalog](src/autollm_router/model_catalog.yaml)
-(dated 2026-12-13) and add an entry under `destinations`.
+To enable verified features, copy the bundled catalog (dated 2026-12-13)
+and add the matching URL and model ID under `destinations`.
 
 ```yaml
   http://vllm:8000/v1:

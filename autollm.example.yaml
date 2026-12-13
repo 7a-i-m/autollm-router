@@ -28,7 +28,11 @@ decision_model:
 # Only models listed here can answer requests. AutoLLM looks up their capabilities,
 # limits and prices in src/autollm_router/model_catalog.yaml by provider base_url
 # and exact model ID. For "lowcost", it looks up gpt-6-luna under https://api.openai.com/v1.
-# Without a match, only basic text Chat Completions qualify and cost is unknown.
+# A missing catalog entry does not block startup. That candidate can handle only
+# plain text Chat Completions. Its provider checks token limits and effort.
+# AutoLLM records reported tokens but cannot estimate the cost.
+# Responses, tools, images, files and structured output need another eligible
+# candidate, even for fallback. If none qualifies, the client gets HTTP 400.
 #
 # Each description tells the decision model when to pick that candidate.
 # The configured effort replaces the client's. Use null or omit it for the provider default.

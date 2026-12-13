@@ -38,8 +38,12 @@ models:
     reasoning_effort: none  # Request no reasoning regardless of the client's setting.
     description: Multi-step analysis, code review, and detailed explanations.
 
-  # AutoLLM looks up my-local-model under http://vllm:8000/v1. Without a match,
-  # only basic text Chat Completions qualify and cost is unknown.
+  # The bundled catalog has no entry for my-local-model at http://vllm:8000/v1.
+  # The router still starts. "text" qualifies only for plain text Chat Completions
+  # and its cost is unknown. Even a text-only /v1/responses request goes to "remote".
+  # For tools, images, files or structured output, "text" cannot serve as a fallback.
+  # If "remote" is also ineligible, the client gets HTTP 400.
+  #
   # To enable Responses or tools, copy the bundled catalog and add your local
   # URL, model ID and verified capabilities. Set AUTOLLM_CATALOG to the copy's
   # path inside the router. This file replaces the entire bundled catalog.
