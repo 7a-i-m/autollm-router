@@ -70,6 +70,12 @@ Chat usage, include `"stream_options":{"include_usage":true}`.
 
 ## Configure routing
 
+For complete configurations, see [OpenAI](autollm.example.yaml) and
+[OpenAI + local Chat](autollm.mixed.example.yaml).
+The [routing prompt](src/autollm_router/router_prompt.txt) starts with fixed
+selection rules, then lists eligible models and their `description` values.
+`custom_prompt` comes last. These instructions only guide model selection.
+
 This minimal `autollm.yaml` has one candidate, so it skips
 [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions).
 
@@ -85,9 +91,8 @@ fallback: [hosted]
 - **Providers** identify accounts. Include the API path in each URL. Use HTTPS
   for remote servers. Omit `api_key_env` for an unauthenticated local server.
   The decision provider must support `POST /decisions`.
-- **Models** pair a provider and model ID with an optional fixed effort. Add a
-  `description` to guide selection. Names imply no ranking. See the
-  [three-model example](autollm.example.yaml) or [OpenAI + local Chat](autollm.mixed.example.yaml).
+- **Models** pair a provider and model ID with an optional fixed effort.
+  Use `description` to say which tasks suit each model. Names imply no ranking.
 - **Effort** replaces the client's `reasoning_effort` (Chat) or `reasoning.effort`
   (Responses). Omitted or null removes the override. `none` is an explicit API
   value. Only model and effort change.
@@ -103,8 +108,7 @@ fallback: [hosted]
 - Omit `custom_prompt` for the default policy, “Prefer the most cost-effective
   configuration without significantly compromising response quality.”
   Replace it with `custom_prompt: "Prefer accuracy for proofs."` or clear it
-  with `custom_prompt: ""`. The [selection rules](src/autollm_router/router_prompt.txt)
-  always apply.
+  with `custom_prompt: ""`.
 
 ### Add a local model
 

@@ -1,23 +1,36 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Replace the local URL and model ID with those of your private Chat server.
+model_name: auto
+prometheus: true
+
+# OpenAI Decisions still receives task text when choosing between providers.
+custom_prompt: Prefer local generation when both models can answer equally well.
+
 providers:
   hosted:
     base_url: https://api.openai.com/v1
     api_key_env: OPENAI_API_KEY
+  # Replace the local URL and model ID with those of your private Chat server.
   local:
     base_url: http://vllm:8000/v1
+
 decision_model:
   provider: hosted
   model: gpt-6-luna
+
 models:
   remote:
     provider: hosted
     model: gpt-6-luna
     reasoning_effort: none
+    description: Multi-step analysis, code review, and detailed explanations.
+
   text:
     provider: local
     model: my-local-model
-    description: Local text chat on the private network.
+    reasoning_effort: null  # Leave effort to the provider.
+    description: Short summaries, routine questions, and simple text edits.
+
+# Put the hosted account first for file uploads and container creation.
 fallback: [remote, text]

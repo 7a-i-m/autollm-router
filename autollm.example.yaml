@@ -1,6 +1,15 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
+model_name: auto
+prometheus: true
+
+# The router appends this policy after the eligible model descriptions.
+# Omit it for the default shown below, or set custom_prompt: "" to clear it.
+custom_prompt: >-
+  Prefer the most cost-effective configuration without significantly
+  compromising response quality.
+
 providers:
   openai:
     base_url: https://api.openai.com/v1
@@ -15,13 +24,18 @@ models:
     provider: openai
     model: gpt-6-luna
     reasoning_effort: none
+    description: Short answers, simple rewrites, and fact extraction.
+
   normal:
     provider: openai
     model: gpt-6.2-sol
     reasoning_effort: medium
+    description: Drafting reports, writing code, and comparing several sources.
+
   premium:
     provider: openai
     model: gpt-6.2-astra
     reasoning_effort: high
+    description: Difficult proofs, complex debugging, and planning under competing constraints.
 
 fallback: [normal, lowcost]

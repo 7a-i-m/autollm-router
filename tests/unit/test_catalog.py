@@ -8,6 +8,7 @@ import yaml
 
 from autollm_router.catalog import load_catalog
 from autollm_router.config import DEFAULT_POLICY, Config, Provider, load_config
+from autollm_router.decision import prompt
 
 MINIMAL = """
 providers:
@@ -168,6 +169,18 @@ def test_secrets_are_required_and_distinct(minimal, catalog, monkeypatch):
 def test_unknown_capabilities_are_conservative(payload, catalog, minimal):
     config = load_config(minimal, catalog)
     assert set(catalog.exclusions(config, "chat/completions", payload)) == set(config.models)
+
+
+@pytest.mark.parametrize("filename", ["autollm.example.yaml", "autollm.mixed.example.yaml"])
+def test_example_routing_instructions(filename, monkeypatch, catalog):
+    monkeypatch.setenv("AUTOLLM_API_KEY", "test-service")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-provider")
+    config = load_config(Path(__file__).parents[2] / filename, catalog)
+    assert "custom_prompt" in config.model_fields_set
+    instructions = prompt(config, list(config.models))
+    for model in config.models.values():
+        assert model.description.strip() and model.description in instructions
+    assert instructions.endswith(config.custom_prompt)
 
 
 def test_packaged_catalog_and_example(monkeypatch, catalog, minimal):

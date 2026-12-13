@@ -10,7 +10,7 @@ provider, production quotas and a representative quality study remain open.
 
 | Check | Result |
 | --- | --- |
-| [Pre-commit, tests and builds](../README.md#development) | Passed. 124 offline tests on each of Python 3.13 and 3.14. Wheel and source distribution built. |
+| [Pre-commit, tests and builds](../README.md#development) | Passed. 126 offline tests on each of Python 3.13 and 3.14. Wheel and source distribution built. |
 | `docker build -t autollm-router:check . && bash tests/container.sh` | Passed offline as UID 10001 with a read-only filesystem. |
 | `docker compose up --build --wait` | Health and authenticated model listing passed. |
 | `actionlint .github/workflows/ci.yml` | Passed locally. Registry publication and production deployment untested. |
@@ -52,6 +52,7 @@ connections. The original causes remain uncertain.
 
 ## Live quality and cost
 
+This run used the default routing policy without model descriptions.
 All configurations scored **5/5** on the [smoke cases](../tests/evaluation/smoke.yaml).
 All five decisions chose Luna. There were 20 generations and no fallbacks.
 
