@@ -12,7 +12,7 @@ import socket
 import subprocess
 import sys
 import time
-from collections import Counter, deque
+from collections import Counter, defaultdict, deque
 from contextlib import ExitStack, contextmanager
 from math import ceil
 from pathlib import Path
@@ -29,13 +29,18 @@ from tests.load.workload import generation, verify
 def timings(log: BinaryIO):
     """Reduce the proxy's structured logs to bounded samples. Preserve server errors."""
     samples: deque[dict] = deque(maxlen=10000)
+    outcomes: dict[str, Counter[str]] = defaultdict(Counter)
     for line in log:
         if not line.startswith(b'{"request_id"'):
             sys.stderr.buffer.write(line)
             continue
         event = json.loads(line)
+        outcome = f"{event['endpoint']} HTTP {event['status']} {event['result']}"
+        path = " -> ".join(event["fallbacks"]) or "no fallback"
+        outcomes[outcome][path] += 1
         if event["result"] == "ok" and event["endpoint"] in ("responses", "chat/completions"):
             samples.append(event["seconds"])
+    print(json.dumps({"proxy_outcomes_by_fallback": outcomes}))
     if samples:
         stages = {}
         for stage in ("wait", "filtering", "decision", "routing", "ttft", "upstream"):

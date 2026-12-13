@@ -206,8 +206,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        async with pool(transport) as client:
-            service.provider = Provider(config, client)
+        # Long-lived streams must not compete with the two-second routing deadline.
+        async with pool(transport, 80) as client, pool(transport, 20) as decisions:
+            service.provider = Provider(config, client, decisions)
             yield
 
     app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Single HTTP pool. Requests never inherit client credentials or cookies."""
+"""Pooled HTTP transport. Requests never inherit client credentials or cookies."""
 
 import json
 import os
@@ -94,9 +94,12 @@ class NoCookies(DefaultCookiePolicy):
         return False
 
 
-def pool(transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
+def pool(transport: httpx.AsyncBaseTransport | None, keepalive: int) -> httpx.AsyncClient:
     return httpx.AsyncClient(
-        limits=httpx.Limits(max_connections=200, max_keepalive_connections=100),
+        # Retire idle connections before Uvicorn's default five-second close.
+        limits=httpx.Limits(
+            max_connections=100, max_keepalive_connections=keepalive, keepalive_expiry=4
+        ),
         cookies=CookieJar(policy=NoCookies()),
         timeout=300,
         transport=transport,
@@ -106,8 +109,9 @@ def pool(transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
 
 
 class Provider:
-    def __init__(self, config: Config, client: httpx.AsyncClient):
+    def __init__(self, config: Config, client: httpx.AsyncClient, decisions: httpx.AsyncClient):
         self.client = client
+        self.decisions = decisions
         self.config = config
         self.keys = {
             name: os.environ[p.api_key_env] for name, p in config.providers.items() if p.api_key_env
@@ -133,7 +137,8 @@ class Provider:
         base = self.config.providers[provider].base_url.rstrip("/")
         url = httpx.URL(f"{base}/{path}").copy_with(query=query or None)
         request = httpx.Request(method, url, headers=headers, json=payload, content=body)
-        return await self.client.send(request, stream=True)
+        client = self.decisions if path == "decisions" else self.client
+        return await client.send(request, stream=True)
 
     def redact_error(self, body: bytes) -> bytes:
         for key in self.secrets:

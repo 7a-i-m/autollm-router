@@ -33,9 +33,12 @@ and total client duration in milliseconds. The deliberate barrier contributes
 to total duration. These measurements include local networking and simulation. A separate JSON
 report gives proxy-side wait, filtering, decision, total routing, TTFT and
 upstream percentiles for up to the last 10,000 successful HTTP generation
-requests. That sample includes the intentional stream error when it arrives
-under HTTP 200. The client validation counts malformed or incomplete streams
-as failures during sustained runs.
+requests marked successful by the proxy. The runner also groups all requests
+by endpoint, HTTP status, outcome and fallback causes. For example, a decision
+timeout may trigger a fallback to the first provider. If the synthetic marker
+targets the second provider, the simulator deliberately returns HTTP 400. Check
+`proxy_outcomes_by_fallback` for the cause. The client validation counts
+malformed or incomplete streams as failures during sustained runs.
 
 ## Sustained runs with Locust
 
