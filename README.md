@@ -7,7 +7,7 @@ Use `auto` for OpenAI-compatible Chat Completions and Responses. AutoLLM chooses
 a model configuration for each request and relays the reply with the actual model ID.
 
 [Quick start](#quick-start) · [Design](docs/architecture.md) ·
-[Tests](docs/validation.md) · [Original spec](docs/AutoLLM-SPEC-v1.5.md)
+[Tests](docs/validation.md) · [Original spec (historical)](docs/AutoLLM-SPEC-v1.5.md)
 
 [![AutoLLM filters by capabilities and ownership. One match goes directly to the provider, multiple matches use OpenAI Decisions, and no matches return HTTP 400. Resource requests bypass selection.](docs/routing.svg)](docs/routing.svg)
 
@@ -17,14 +17,19 @@ and stored responses go back to the account that owns them.
 ## Quick start
 
 For a fresh setup, copy the example files from the repository root.
+For OpenAI plus a local Chat server, use [the mixed example](#configure-routing)
+in place of `autollm.example.yaml`.
 
 ```sh
-cp autollm.example.yaml autollm.yaml
-cp .env.example .env
+test -e autollm.yaml || cp autollm.example.yaml autollm.yaml
+test -e .env || cp .env.example .env
 ```
 
-In `.env`, set `OPENAI_API_KEY` and a separate `AUTOLLM_API_KEY` generated with
-`openssl rand -hex 32`. Give trusted server clients only `AUTOLLM_API_KEY`.
+These commands keep any existing files. In `.env`, set `OPENAI_API_KEY` and
+paste the output of `openssl rand -hex 32` after `AUTOLLM_API_KEY=` without
+quotes. Give trusted server clients only `AUTOLLM_API_KEY`.
+
+Start **one** of these servers and leave it running.
 
 **Docker** binds to localhost. Make `autollm.yaml` readable by UID 10001.
 
@@ -33,46 +38,73 @@ docker compose up --build
 ```
 
 **Local Python** requires [uv](https://docs.astral.sh/uv/) and Python 3.13+.
-Use `--host 127.0.0.1` to restrict access to this machine.
 
 ```sh
 uv sync --locked
-uv run uvicorn autollm_router.main:app --host 0.0.0.0 --port 8000
+uv run uvicorn autollm_router.main:app --host 127.0.0.1 --port 8000
 ```
 
-Check startup with `curl -fsS http://127.0.0.1:8000/ready`. This makes no
-upstream calls. Set `AUTOLLM_CONFIG` to load a file other than `./autollm.yaml`.
-Restart after changing configuration, credentials or the catalog.
+### Check the server without provider calls
+
+Open a second terminal in the repository root. Load only the service key.
+Keep this terminal open for the examples below, which use curl 7.82+ for `--json`.
+
+```sh
+AUTOLLM_API_KEY=$(sed -n 's/^AUTOLLM_API_KEY=//p' .env)
+base=http://127.0.0.1:8000/v1
+auth="Authorization: Bearer $AUTOLLM_API_KEY"
+curl -sS --fail-with-body http://127.0.0.1:8000/ready
+curl -sS --fail-with-body -H "$auth" "$base/models"
+```
+
+Expect `{"status":"ok"}` and a list containing one model named `auto`.
+These check startup and client authentication. Provider credentials and model
+access are first tested on an upstream call.
 
 ## Send a request
 
-Set your client's base URL to `http://127.0.0.1:8000/v1`, API key to
-`AUTOLLM_API_KEY` from `.env`, and model to `auto`. For curl, export the key
-in your shell. Routing and generation can incur charges.
+Use any compatible client with base URL `http://127.0.0.1:8000/v1`, the value of
+`AUTOLLM_API_KEY` as its API key and `auto` as the model.
+
+**Routing and generation can incur charges.** To inspect a choice without
+generating an answer, send a Chat Completions or Responses body to
+`POST /v1/route`. This can still send task text to OpenAI for a paid Decisions call.
 
 ```sh
-base=http://127.0.0.1:8000/v1
-auth="Authorization: Bearer $AUTOLLM_API_KEY"
-curl -fsS -H "$auth" "$base/models"
+curl -sS --fail-with-body -H "$auth" "$base/route" --json '{
+  "model":"auto","input":"Explain UTC."
+}'
+```
 
-curl -fsS -H "$auth" "$base/chat/completions" --json '{
+`configuration` names the chosen entry from `eligible`. `confidence` can be
+`null`, and `fallbacks` lists reasons for using a fallback. A generation
+request makes its own selection.
+
+Try Chat Completions for one JSON reply or Responses for a stream of events.
+
+```sh
+curl -sS --fail-with-body -H "$auth" "$base/chat/completions" --json '{
   "model":"auto","messages":[{"role":"user","content":"Explain UTC."}]
 }'
 
-curl -fsSN -H "$auth" "$base/responses" --json '{
+curl -sSN --fail-with-body -H "$auth" "$base/responses" --json '{
   "model":"auto","input":"Explain UTC.","stream":true,"store":false
 }'
 ```
 
-Send either body to `POST /v1/route` to inspect eligible configurations, the
-choice, confidence and fallbacks without generating an answer. For streaming
-Chat usage, include `"stream_options":{"include_usage":true}`.
+For streaming Chat usage, include `"stream_options":{"include_usage":true}`.
 
 ## Configure routing
 
-Clients request `auto`. Each entry under `models` in `autollm.yaml` is a
-candidate. **Every candidate requires a nonblank `description`**, even if
-there is only one. You can list the same model with different efforts or tiers.
+`autollm.yaml` requires four sections.
+
+- `providers` names upstream accounts. Include the API path in each URL, use
+  HTTPS for remote servers and omit `api_key_env` for a keyless local server.
+- `decision_model` is required even for one candidate. Its provider must
+  support `POST /decisions` to choose between multiple eligible candidates.
+- `models` lists candidates. Each needs a **nonblank `description`**. You can
+  list the same model with different efforts or tiers.
+- `fallback` is a nonempty ordered list of unique candidate names.
 
 ```yaml
 providers:
@@ -101,10 +133,11 @@ reasoning off.
 Set `service_tier` only if your provider supports it for that model. AutoLLM
 forwards the value unchanged. The provider may ignore or reject an unsupported tier.
 
-See the annotated [OpenAI](autollm.example.yaml) and
-[OpenAI + local Chat](autollm.mixed.example.yaml) examples. Each provider
-identifies an account. Include the API path in its URL, use HTTPS for remote
-servers and omit `api_key_env` for an unauthenticated local server.
+The [OpenAI example](autollm.example.yaml) uses one account. For
+[OpenAI + local Chat](autollm.mixed.example.yaml), copy the mixed example
+to `autollm.yaml` and replace the local URL and model ID. Compose starts only
+the router. The example hostname `vllm` assumes a server on a shared Docker
+network. Even local generation can send task text to OpenAI for selection.
 
 ### How a request is routed
 
@@ -184,13 +217,33 @@ and add the matching URL and model ID under `destinations`.
         max_output: 4096
 ```
 
-Set `AUTOLLM_CATALOG` to the full replacement file's path. In Docker, mount it
-read-only at that path. If upgrading a custom catalog, remove `container_prices`
-from destinations and `generation`, `decision` and `unsupported_tiers` from models.
+If upgrading a custom catalog, remove `container_prices` from destinations and
+`generation`, `decision` and `unsupported_tiers` from models.
 
 Verify [capabilities](https://developers.openai.com/api/docs/models) before deployment.
 Context checks budget one token per UTF-8 byte of visible text and tool schemas,
 plus requested output. Providers validate images, opaque files and remote state.
+
+### Load a different configuration or catalog
+
+**Local Python** reads `AUTOLLM_CONFIG` (default `./autollm.yaml`) and
+`AUTOLLM_CATALOG` (a full replacement for the bundled catalog) from the
+environment or `.env`. Relative paths start in the directory where you launch
+Uvicorn. Restart after edits.
+
+**Docker Compose** passes `.env` variables into the container and mounts only
+`./autollm.yaml` at `/app/autollm.yaml` by default. Use in-container paths for
+both variables. For example, set `AUTOLLM_CATALOG=/app/catalog.yaml` in `.env`
+and add the second mount under `autollm-router` in [compose.yaml](compose.yaml).
+
+```yaml
+    volumes:
+      - ./autollm.yaml:/app/autollm.yaml:ro
+      - ./catalog.yaml:/app/catalog.yaml:ro
+```
+
+Make both files readable by UID 10001. Run `docker compose up --force-recreate`
+after editing files, mounts or environment variables.
 
 ## Code Interpreter
 
@@ -264,6 +317,10 @@ for Decisions and generation separately. AutoLLM flags missing usage.
 Check your provider's billing dashboard for charges.
 
 ## Development
+
+The original spec records an earlier design. The current router works with
+any compatible client, requires candidate descriptions and reports token
+usage without computing prices.
 
 ```sh
 uv run pre-commit install

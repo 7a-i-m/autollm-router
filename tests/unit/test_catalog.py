@@ -211,6 +211,23 @@ def test_chat_history_counts_arguments_and_preserves_tool_kind(kind, call):
     assert size == 4006
 
 
+def test_file_search_history_counts_queries_and_results():
+    search = {
+        "type": "file_search_call",
+        "queries": ["why?"],
+        "results": [{"text": "é"}, {"text": "abc"}, {"file_id": "no-text"}],
+    }
+    required, size = _requirements({"input": [search]}, "responses")
+    assert required == {"file_search"}
+    assert size == 9
+
+
+def test_chat_null_options_do_not_require_capabilities(minimal, catalog):
+    config = load_config(minimal, catalog)
+    payload = {"web_search_options": None, "messages": [{"role": "assistant", "audio": None}]}
+    assert not catalog.exclusions(config, "chat/completions", payload)
+
+
 @pytest.mark.parametrize("filename", ["autollm.example.yaml", "autollm.mixed.example.yaml"])
 def test_example_routing_instructions(filename, monkeypatch, catalog):
     monkeypatch.setenv("AUTOLLM_API_KEY", "test-service")
@@ -260,8 +277,8 @@ destinations:
     operations: [containers, responses]
     models:
       custom:
-        endpoints: [responses]
-        features: [code_interpreter]
+        endpoints: [responses, chat/completions]
+        features: [code_interpreter, web_search]
         code_interpreter_efforts: [high]
         context: 128
 """)
@@ -269,6 +286,7 @@ destinations:
     config = load_config(minimal, catalog)
     assert not catalog.supports("https://api.openai.com/v1", "containers")
     assert catalog.lookup("http://vllm:8000/v1", "custom") is not None
+    assert not catalog.exclusions(config, "chat/completions", {"web_search_options": {}})
     assert set(
         catalog.exclusions(config, "responses", {"tools": [{"type": "code_interpreter"}]})
     ) == {"first"}

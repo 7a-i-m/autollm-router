@@ -183,8 +183,10 @@ def _requirements(payload: dict, endpoint: str) -> tuple[set[str], int]:
         required.add("state")
     if payload.get("functions") or payload.get("function_call"):
         required.add("function")
+    if endpoint == "chat/completions" and payload.get("web_search_options") is not None:
+        required.add("web_search")
     needs_tool = bool(payload.get("parallel_tool_calls"))
-    if payload.get("audio") or payload.get("modalities") not in (None, ["text"]):
+    if payload.get("audio") is not None or payload.get("modalities") not in (None, ["text"]):
         required.add("non-text output")
     reasoning = payload.get("reasoning")
     if isinstance(reasoning, dict) and (
@@ -218,6 +220,8 @@ def _requirements(payload: dict, endpoint: str) -> tuple[set[str], int]:
     text(items)
     for message in _objects(items):
         kind = message.get("type")
+        if endpoint == "chat/completions" and message.get("audio") is not None:
+            required.add("unsupported modality")
         if kind in ("function_call", "function_call_output") or message.get("role") == "function":
             required.add("function")
         if kind in ("custom_tool_call", "custom_tool_call_output"):
@@ -239,6 +243,13 @@ def _requirements(payload: dict, endpoint: str) -> tuple[set[str], int]:
             required.add("state")
         if kind == "code_interpreter_call":
             required.add("code_interpreter")
+        if kind == "file_search_call":
+            required.add("file_search")
+            if isinstance(queries := message.get("queries"), list):
+                for query in queries:
+                    text(query)
+            for result in _objects(message.get("results")):
+                text(result.get("text"))
         for key in ("content", "arguments", "output", "text"):
             text(message.get(key))
         # A file or image can appear directly in Responses input, inside a

@@ -81,3 +81,30 @@ async def test_final_usage_counted_once(service, caplog, mode):
     assert reported["configuration"] == "one"
     assert reported["tokens"]["input"] == 30
     assert reported["tokens"]["output"] == 5
+
+
+@pytest.mark.parametrize("final_usage", [None, USAGE])
+async def test_poll_finishes_before_original_stream(service, caplog, final_usage):
+    caplog.set_level(logging.INFO, logger="autollm_router.monitoring")
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"type":"response.created","response":{"id":"resp_a"}}\n\n'
+            for _ in range(2):
+                assert (await client.get("/v1/responses/resp_a")).json() == FINAL
+            yield completed_stream(FINAL | {"usage": final_usage}).content
+
+    def provider(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=FINAL)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Stream())
+
+    async with service(provider, **SINGLE) as client:
+        payload = REQUEST | {"background": True, "stream": True}
+        assert (await client.post("/v1/responses", json=payload)).is_success
+        assert (await client.get("/v1/responses/resp_a")).is_success
+
+    first, *later = records(caplog)
+    (usage,) = first["usage"]
+    assert usage["tokens"]["input"] == 30 and usage["tokens"]["output"] == 5
+    assert all(not entry["usage"] for entry in later)

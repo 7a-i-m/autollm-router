@@ -246,6 +246,52 @@ async def test_opaque_state_and_function_results_remain_pinned(service):
         assert len(decisions) == 2
 
 
+@pytest.mark.parametrize("stream", [False, True])
+async def test_file_search_results_belong_to_the_search_account(service, stream):
+    result = {"file_id": "found", "text": "Answer", "attributes": {"file_id": "metadata"}}
+    item = {
+        "type": "file_search_call",
+        "id": "search",
+        "status": "completed",
+        "queries": ["question"],
+        "results": [result],
+    }
+    calls = []
+
+    def handle(request):
+        calls.append(request.url.path)
+        if request.url.path.endswith("/decisions"):
+            return choice("one")
+        if request.url.path == "/v1/files":
+            assert request.headers["authorization"] == "Bearer second-key"
+            return httpx.Response(200, json={"id": "other"})
+        assert request.headers["authorization"] == "Bearer first-key"
+        if request.method == "GET":
+            return httpx.Response(200, content=b"file")
+        if json.loads(request.content).get("stream"):
+            event = {"type": "response.output_item.done", "item": item}
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                text=f'data: {json.dumps(event)}\n\ndata: {{"type":"response.completed"}}\n\n',
+            )
+        return httpx.Response(200, json={"output": [item]})
+
+    async with service(handle) as client:
+        payload = {"model": "auto", "input": "Search", "include": ["file_search_call.results"]}
+        url = "/v1/responses"
+        assert (await client.post(url, json=payload | {"stream": stream})).is_success
+        assert (await client.get("/v1/files/found/content")).content == b"file"
+        assert (await client.get("/v1/files/metadata")).status_code == 400
+        assert (await client.post("/v1/files", files={"file": ("a", b"x")})).is_success
+        assert (await client.post(url, json=payload | {"input": [item]})).is_success
+        for fid in ("unknown", "other"):
+            changed = item | {"results": [{"file_id": fid}]}
+            response = await client.post(url, json=payload | {"input": [changed]})
+            assert response.status_code == 400
+        assert calls == ["/edge/decisions", url, "/v1/files/found/content", "/v1/files", url]
+
+
 async def test_unknown_resources_and_disallowed_paths_are_local(service):
     async with service(lambda _: pytest.fail("unexpected network")) as c:
         for path in ("files", "containers", "models/auto", "files/a%2Fb", "https://other.example"):

@@ -55,6 +55,15 @@ def digest(value: str) -> str:
     return sha256(value.encode()).hexdigest()
 
 
+def search_file_ids(item: dict) -> Iterator[object]:
+    """Only file search results carry file IDs, never arbitrary result attributes."""
+    results = item.get("results")
+    if item.get("type") == "file_search_call" and isinstance(results, list):
+        for result in results:
+            if isinstance(result, dict) and result.get("file_id") is not None:
+                yield result["file_id"]
+
+
 class Affinity:
     """Bound the ownership records shared by requests in one proxy process.
 
@@ -165,6 +174,8 @@ class Affinity:
                     owners.add(self.get("item", item["id"]))
                 if item.get("call_id"):
                     owners.add(self.get("call", item["call_id"]))
+                for file_id in search_file_ids(item):
+                    owners.add(self.get("file", file_id))
                 # An MCP approval answers the original request item by ID.
                 if item.get("approval_request_id") is not None:
                     owners.add(self.get("item", item["approval_request_id"]))
@@ -223,7 +234,6 @@ class Affinity:
             "part",
             "annotations",
             "annotation",
-            "results",
             "data",
         )
         for node in objects(data, fields):
@@ -234,6 +244,8 @@ class Affinity:
             if typ == "mcp_call":
                 self.add("item", node.get("approval_request_id"), pin)
             self.add("call", node.get("call_id"), pin)
+            for file_id in search_file_ids(node):
+                self.add("file", file_id, account)
             # Chat can stream an ID before the tool's type or arguments arrive.
             if isinstance(node.get("tool_calls"), list):
                 for call in node["tool_calls"]:

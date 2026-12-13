@@ -95,8 +95,10 @@ class Monitor:
         self.config = config
         self.registry = CollectorRegistry() if config.prometheus else None
         self.metrics = _Metrics(self.registry) if self.registry is not None else None
-        # A stored response can report usage only after generation finishes.
-        # Retain just the account/ID and expiry for attempts awaiting a total.
+        # A poll can finish before its originating POST. Track whether it
+        # supplied totals, one entry per open Responses request at most.
+        self.polled: dict[tuple[str, str], bool] = {}
+        # After the POST ends, keep only IDs still awaiting a total and their expiry.
         self.pending: OrderedDict[tuple[str, str], float] = OrderedDict()
 
     def active(self, delta: int) -> None:
@@ -233,8 +235,10 @@ class Trace:
     def observe_usage(self, frame: dict) -> None:
         """Keep the latest cumulative report and the ID used to retrieve it."""
         rid = frame.get("id")
-        if isinstance(rid, str) and 0 < len(rid) <= 512:
+        if self.response_id is None and isinstance(rid, str) and 0 < len(rid) <= 512:
             self.response_id = rid
+            if self.endpoint == "responses" and self.provider:
+                self.monitor.polled[self.provider, rid] = False
         # An in-progress snapshot can contain provisional counts.
         if frame.get("status") not in ("queued", "in_progress") and frame.get("usage") is not None:
             self.reported_usage = frame["usage"]
@@ -242,13 +246,19 @@ class Trace:
     def finish_usage(self) -> None:
         """Record usage once, including totals first seen on a later poll."""
         pending = self.monitor.pending
+        polled = self.monitor.polled
         key = (self.provider, self.response_id) if self.provider and self.response_id else None
         if self.endpoint == "response_resource":
-            # Polls can fill a gap only for an attempt we saw without final counts.
             if not key or not self.selected or _tokens(self.reported_usage) is None:
                 return
-            if pending.pop(key, 0) <= monotonic():
+            if key in polled:
+                if polled[key]:
+                    return
+                polled[key] = True
+            elif pending.pop(key, 0) <= monotonic():
                 return
+        elif key and self.endpoint == "responses" and polled.pop(key, False):
+            return  # An earlier poll already recorded this generation.
         self.record_usage("generation", self.reported_usage)
         if key and self.endpoint == "responses" and self.usage[-1]["tokens"] is None:
             pending[key] = monotonic() + 86_400

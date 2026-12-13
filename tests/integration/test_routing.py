@@ -17,6 +17,19 @@ REQUEST = {"model": "auto", "input": "Write a haiku."}
 CHAT = {"model": "auto", "messages": [{"role": "user", "content": "Hello!"}]}
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"web_search_options": {}},
+        {"messages": [{"role": "assistant", "audio": {"id": "audio_1"}}, *CHAT["messages"]]},
+    ],
+)
+async def test_unsupported_chat_features_stop_before_decisions(service, fields):
+    async with service(lambda _: pytest.fail("Unexpected upstream call")) as client:
+        response = await client.post("/v1/chat/completions", json=CHAT | fields)
+    assert response.status_code == 400
+
+
 @pytest.mark.parametrize("policy", [None, "   "])
 async def test_diagnostic_projects_untrusted_input_without_generating(service, policy):
     requests = []

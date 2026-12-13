@@ -23,6 +23,9 @@ from .provider import Error, Provider, error_usage, read_limited
 
 # The text file is sent to the model after substitution. Keep developer comments here.
 TEMPLATE = Path(__file__).with_name("router_prompt.txt").read_text(encoding="utf-8")
+if "{model_list}" not in TEMPLATE or "{custom_prompt}" not in TEMPLATE:
+    raise ValueError("Invalid internal router prompt")
+
 # Approximate 8,192 tokens at three UTF-8 bytes each without running a tokenizer.
 BUDGET = 8192 * 3
 DECISION_TIMEOUT = 2.0

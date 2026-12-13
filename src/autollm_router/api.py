@@ -130,17 +130,9 @@ class Service:
                 await response.aclose()
         finally:
             trace.upstream = monotonic() - started
-            # A transport failure can happen before relay sees any response.
-            # Record missing usage only if the final attempt has no entry yet.
-            if (
-                generation
-                and trace.selected
-                and not any(
-                    item["phase"] == "generation" and item["configuration"] == trace.selected
-                    for item in trace.usage
-                )
-            ):
-                trace.record_usage("generation", None)
+            # Finalize even if transport failed before the relay saw a response.
+            if generation or endpoint == "response_resource":
+                trace.finish_usage()
 
 
 class ProxyResponse(Response):

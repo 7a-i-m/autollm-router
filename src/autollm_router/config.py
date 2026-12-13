@@ -184,7 +184,7 @@ def _secret(name: str) -> str:
 
 
 def load_config(path: Path, catalog: Catalog) -> Config:
-    """Check the routing policy against the environment, catalog and bundled prompt."""
+    """Check the routing policy against the environment and catalog."""
     config = read_settings(path, Config)
     service_key = _secret("AUTOLLM_API_KEY")
     for provider in config.providers.values():
@@ -198,7 +198,4 @@ def load_config(path: Path, catalog: Catalog) -> Config:
         known = catalog.lookup(url, model.model)
         if known and known.efforts is not None and model.reasoning_effort not in known.efforts:
             raise ValueError(f"Unsupported reasoning effort for configuration {name}")
-    template = Path(__file__).with_name("router_prompt.txt").read_text(encoding="utf-8")
-    if "{model_list}" not in template or "{custom_prompt}" not in template:
-        raise ValueError("Invalid internal router prompt")
     return config

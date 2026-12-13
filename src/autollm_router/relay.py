@@ -185,25 +185,22 @@ async def relay(
         if events and (generation or stored_response) and not events.done:
             trace.failed = True
 
-    try:
-        if response.is_success and (binary or events):
-            if events:
-                outgoing["x-accel-buffering"] = "no"
-            await StreamingResponse(chunks(), status, outgoing).stream_response(send)
-        else:
-            data = await read_limited(response)
-            if not response.is_success:
-                if generation:
-                    trace.reported_usage = error_usage(data)
-                data = provider.redact_error(data)
-            else:
-                try:
-                    parsed = json.loads(data) if data else {}
-                except (ValueError, RecursionError):
-                    raise Error("Expected a JSON provider response", 502) from None
-                if isinstance(parsed, dict):
-                    observe(parsed)
-            await Response(data, status, outgoing)(request.scope, request.receive, send)
-    finally:
-        if generation or stored_response:
-            trace.finish_usage()
+    if response.is_success and (binary or events):
+        if events:
+            outgoing["x-accel-buffering"] = "no"
+        await StreamingResponse(chunks(), status, outgoing).stream_response(send)
+        return
+
+    data = await read_limited(response)
+    if not response.is_success:
+        if generation:
+            trace.reported_usage = error_usage(data)
+        data = provider.redact_error(data)
+    else:
+        try:
+            parsed = json.loads(data) if data else {}
+        except (ValueError, RecursionError):
+            raise Error("Expected a JSON provider response", 502) from None
+        if isinstance(parsed, dict):
+            observe(parsed)
+    await Response(data, status, outgoing)(request.scope, request.receive, send)
