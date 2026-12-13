@@ -5,6 +5,7 @@
 
 import argparse
 import asyncio
+import csv
 import json
 import os
 import secrets
@@ -271,13 +272,21 @@ def run():
                 "--stop-timeout",
                 "45",
             ]
+            samples = None
             if args.csv:
                 command.extend(("--csv", args.csv, "--csv-full-history"))
+                history = stack.enter_context(
+                    open(f"{args.csv}_proxy.csv", "w", newline="", buffering=1)
+                )
+                samples = csv.writer(history)
+                samples.writerow(["timestamp", "cpu_percent", "rss_bytes", "open_fds"])
             with subprocess.Popen(command, env={**os.environ, **env}) as locust:
                 while locust.poll() is None:
                     time.sleep(1)
                     cpu.append(process.cpu_percent())
                     rss.append(process.memory_info().rss)
+                    if samples:
+                        samples.writerow([int(time.time()), cpu[-1], rss[-1], process.num_fds()])
                 status = locust.returncode
         else:
             asyncio.run(burst(proxy, env["AUTOLLM_API_KEY"], urls))

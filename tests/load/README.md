@@ -39,7 +39,8 @@ exit, then rerun the burst. All other runs should have zero failures.
 - `proxy_ms` covers queueing, filtering, decision, routing, first output and
   upstream time for up to the last 10,000 successful generations. For HTTP
   400, check `proxy_outcomes_by_fallback`. Simulators reject misrouted requests.
-- Locust runs sample CPU (100% = one core) and resident memory every second.
+- With `--csv`, `<prefix>_proxy.csv` records CPU (100% = one core), resident
+  memory and open file descriptors every second.
   Look for stable throughput and memory once the cache fills. Bursts report
   average CPU and only start/end memory. Isolate the proxy before sizing it.
 
