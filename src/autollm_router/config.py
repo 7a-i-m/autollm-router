@@ -158,6 +158,7 @@ class Config(Settings):
     model_name: Name = "auto"
     custom_prompt: str = DEFAULT_POLICY
     prometheus: bool = True
+    max_json_mib: int = Field(default=8, ge=1, le=512)
 
     @model_validator(mode="after")
     def validate_references(self) -> Config:

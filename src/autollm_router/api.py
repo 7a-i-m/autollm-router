@@ -95,7 +95,7 @@ class Service:
             return
         generation = endpoint in ("route", "responses", "chat/completions")
         if generation:
-            payload = await read_json(request)
+            payload = await read_json(request, self.config.max_json_mib << 20)
             # The diagnostic route accepts either native body and stops after selection.
             target = (
                 ("chat/completions" if "messages" in payload else "responses")

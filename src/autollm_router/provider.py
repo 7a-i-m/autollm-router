@@ -19,7 +19,6 @@ from starlette.responses import JSONResponse
 
 from .config import Config
 
-MAX_JSON = 8 << 20
 MAX_UPLOAD = 512 << 20
 MAX_RESPONSE = 16 << 20
 
@@ -76,10 +75,10 @@ async def _once(data: bytes) -> AsyncIterator[bytes]:
     yield data
 
 
-async def read_json(request: Request) -> dict[str, Any]:
+async def read_json(request: Request, limit: int) -> dict[str, Any]:
     """Read a bounded JSON object while preserving provider-specific fields."""
     buf = bytearray()
-    async for chunk in upload(request, MAX_JSON):
+    async for chunk in upload(request, limit):
         buf.extend(chunk)
     try:
         value = json.loads(buf)
@@ -159,6 +158,7 @@ class Provider:
         payload: dict | None = None,
         body: AsyncIterator[bytes] | None = None,
         content_type: str | None = None,
+        idempotency_key: str | None = None,
         query: bytes = b"",
     ) -> httpx.Response:
         """Send JSON or a streamed upload to a relative API path.
@@ -168,6 +168,8 @@ class Provider:
         headers = {"accept-encoding": "identity"}
         if key := self.keys.get(provider):
             headers["authorization"] = f"Bearer {key}"
+        if idempotency_key:
+            headers["idempotency-key"] = idempotency_key
         if content_type:
             headers["content-type"] = content_type
         # The configured base already includes the provider's API prefix, such as /v1.

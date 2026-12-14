@@ -77,7 +77,19 @@ async def resource(
     owner = None
     cid = params.get("container_id")
     if cid:
-        owner = affinity.get("container", cid)
+        try:
+            owner = affinity.get("container", cid)
+        except Error as exc:
+            # A direct container lookup is how clients test whether a reusable
+            # workspace survived. Report a missing affinity record as absence so
+            # they can create a replacement. Nested operations and generation
+            # references remain invalid requests and fail closed.
+            if (
+                request.method == "GET"
+                and request.scope["route"].path == "/v1/containers/{container_id}"
+            ):
+                raise Error(exc.message, 404) from None
+            raise
         # A cursor is itself a file ID. It belongs to one specific container.
         for k, v in request.query_params.multi_items():
             if (
@@ -95,15 +107,20 @@ async def resource(
         # Items discovered on retrieval inherit the original generation's pin.
         trace.selected = owner.configuration
 
-    body = payload = content_type = None
+    body = payload = content_type = idempotency_key = None
     if request.method == "POST" and not params.get("response_id"):
+        # Preserve the client retry token only for resource creation. Never
+        # forward client authorization, organization or other request headers.
+        idempotency_key = request.headers.get("idempotency-key")
+        if idempotency_key and not (idempotency_key.isascii() and idempotency_key.isprintable()):
+            raise Error("Invalid idempotency key")
         media = request.headers.get("content-type", "")
         if path.endswith("files") and media.lower().startswith("multipart/form-data;"):
             # Preserve the multipart boundary and stream the file without staging it.
             content_type = media
             body = upload(request)
         elif operation == "containers":
-            payload = await read_json(request)
+            payload = await read_json(request, provider.config.max_json_mib << 20)
             references = affinity.constraints(payload)
             if owner and references and references.provider != owner.provider:
                 raise Error("Conflicting upload and container owners")
@@ -117,6 +134,7 @@ async def resource(
         method=request.method,
         query=request.scope["query_string"],
         content_type=content_type,
+        idempotency_key=idempotency_key,
         payload=payload,
         body=body,
     )

@@ -363,3 +363,32 @@ async def test_50_concurrent_multipart_uploads_stream_to_the_selected_account(se
             release.set()
         assert _slots(client) == (0, 0)
         assert [task.result().json()["id"] for task in tasks] == [f"file-{i}" for i in range(50)]
+
+
+@pytest.mark.parametrize("options,limit", [({}, 8), ({"max_json_mib": 32}, 32)])
+async def test_inline_files_respect_configured_json_budget(service, options, limit):
+    requests = []
+
+    def handle(request):
+        requests.append(request.url.path)
+        return httpx.Response(200, json={"output": []})
+
+    file = {"type": "input_file", "file_data": "data:application/pdf;base64," + "A" * (20 << 20)}
+    payload = {"model": "auto", "input": [{"role": "user", "content": [file]}]}
+    async with service(handle, **SINGLE, **options) as client:
+        inline = await client.post("/v1/responses", json=payload)
+        assert inline.status_code == (200 if limit == 32 else 413)
+        # Both declared and chunked lengths are bounded before contacting a provider.
+        oversized = {"Content-Length": str((limit << 20) + 1)}
+        assert (await client.post("/v1/route", headers=oversized, json=BODY)).status_code == 413
+        assert (await client.post("/v1/containers", headers=oversized, json={})).status_code == 413
+        assert requests == (["/v1/responses"] if limit == 32 else [])
+
+
+async def test_json_budget_checks_chunks_without_content_length(service):
+    async def body():
+        yield b" " * (1 << 20)
+        yield b"{}"
+
+    async with service(lambda _: pytest.fail("Unexpected request"), max_json_mib=1) as client:
+        assert (await client.post("/v1/responses", content=body())).status_code == 413

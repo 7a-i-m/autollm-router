@@ -64,6 +64,46 @@ def search_file_ids(item: dict) -> Iterator[object]:
                 yield result["file_id"]
 
 
+def completed_history_calls(items: list) -> set[int]:
+    """Return positions of self-contained function exchanges from previous turns.
+
+    Only a complete call followed by its output before the latest user message
+    is portable. Opaque IDs, encrypted state and resource references are always
+    checked separately, even on these items.
+    """
+    boundary = next(
+        (
+            i
+            for i in reversed(range(len(items)))
+            if isinstance(items[i], dict) and items[i].get("role") == "user"
+        ),
+        0,
+    )
+    calls: dict[str, int] = {}
+    portable: set[int] = set()
+    for index in range(boundary):
+        item = items[index]
+        if not isinstance(item, dict):
+            continue
+        key = item.get("call_id")
+        if not isinstance(key, str) or not key:
+            continue
+        if (
+            item.get("type") == "function_call"
+            and isinstance(item.get("name"), str)
+            and item["name"]
+            and isinstance(item.get("arguments"), str)
+        ):
+            calls[key] = index
+        elif (
+            item.get("type") == "function_call_output"
+            and isinstance(item.get("output"), (str, list))
+            and key in calls
+        ):
+            portable.update((calls.pop(key), index))
+    return portable
+
+
 class Affinity:
     """Bound the ownership records shared by requests in one proxy process.
 
@@ -167,12 +207,13 @@ class Affinity:
 
         items = payload.get("input")
         if isinstance(items, list):
-            for item in items:
+            portable_calls = completed_history_calls(items)
+            for index, item in enumerate(items):
                 if not isinstance(item, dict):
                     continue
                 if item.get("id"):
                     owners.add(self.get("item", item["id"]))
-                if item.get("call_id"):
+                if item.get("call_id") and index not in portable_calls:
                     owners.add(self.get("call", item["call_id"]))
                 for file_id in search_file_ids(item):
                     owners.add(self.get("file", file_id))

@@ -65,6 +65,8 @@ async def test_upload_container_pagination_and_deletion(service):
             if request.headers["content-type"] == "application/json":
                 assert json.loads(request.content) == {"file_id": "file-x"}
                 return httpx.Response(200, json={"id": "cf1"})
+            assert request.headers["idempotency-key"] == "stable-upload-key"
+            assert "openai-organization" not in request.headers
             assert b"row2" in request.content
             return httpx.Response(200, json={"id": "cf2"})
         return httpx.Response(200, json={"id": path.split("/")[-1]})
@@ -86,7 +88,12 @@ async def test_upload_container_pagination_and_deletion(service):
         assert created.status_code == 201
         assert (await c.get(box)).is_success
         assert (await c.post(files, json={"file_id": "file-x"})).is_success
-        assert (await c.post(files, files={"file": ("extra.csv", b"row2")})).is_success
+        uploaded = await c.post(
+            files,
+            files={"file": ("extra.csv", b"row2")},
+            headers={"Idempotency-Key": "stable-upload-key", "OpenAI-Organization": "other"},
+        )
+        assert uploaded.is_success
         assert (await c.get(files + "?limit=10&after=cf1")).is_success
         assert (await c.get(files + "/cf2")).is_success
         download = await c.get(files + "/cf3/content")
@@ -94,7 +101,8 @@ async def test_upload_container_pagination_and_deletion(service):
         assert download.content == b"\x00\x80PNG"
         for url in (files + "/cf1", box, root):
             assert (await c.delete(url)).status_code == 204
-            assert (await c.get(url)).status_code == 400
+            expected = 404 if url == box else 400
+            assert (await c.get(url)).status_code == expected
         assert (await c.get(files + "/cf2")).status_code == 400
         assert len(requests) == 13
 
@@ -244,6 +252,116 @@ async def test_opaque_state_and_function_results_remain_pinned(service):
         assert all(r.headers["authorization"] == "Bearer first-key" for r in requests)
         assert (await c.post("/v1/responses", json=payload)).json()["id"] == "r2"
         assert len(decisions) == 2
+
+
+def test_history_after_router_restart():
+    fresh = Affinity()
+    user = {"role": "user", "content": "Continue"}
+    call = {"type": "function_call", "name": "skill", "arguments": "{}", "call_id": "old"}
+    result = {"type": "function_call_output", "output": "done", "call_id": "old"}
+    assert fresh.constraints({"input": [call, result, user]}) is None
+    for items in (
+        [user, call, result],
+        [result, user],
+        [call, user],
+        [call, result, result, user],
+        [call, result | {"output": [{"type": "input_file", "file_id": "other"}]}, user],
+        [call | {"id": "fc_old"}, result, user],
+    ):
+        with pytest.raises(Error):
+            fresh.constraints({"input": items})
+
+
+async def test_completed_responses_call_history_does_not_pin_a_new_user_turn(service):
+    decisions = []
+    requests = []
+    reasoning = {"type": "reasoning", "id": "rs_history", "encrypted_content": "secret"}
+    call = {
+        "type": "function_call",
+        "call_id": "call_history",
+        "name": "lookup",
+        "arguments": "{}",
+    }
+    result = {"type": "function_call_output", "call_id": "call_history", "output": "done"}
+
+    def handle(request):
+        if request.url.path.endswith("/decisions"):
+            decisions.append(request)
+            return choice("one" if len(decisions) == 1 else "two")
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "id": "response_history",
+                    "output": [
+                        reasoning,
+                        call | {"id": "fc_history"},
+                        {
+                            "type": "code_interpreter_call",
+                            "id": "ci_history",
+                            "container_id": "cntr_history",
+                        },
+                    ],
+                },
+            )
+        return httpx.Response(200, json={"id": f"response_{len(requests)}", "output": []})
+
+    payload = {
+        "model": "auto",
+        "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}],
+    }
+    new_user = {"role": "user", "content": "Start a separate task."}
+    async with service(handle) as client:
+        assert (
+            await client.post("/v1/responses", json=payload | {"input": "Use lookup"})
+        ).is_success
+
+        portable = await client.post(
+            "/v1/responses", json=payload | {"input": [call, result, new_user]}
+        )
+        assert portable.is_success
+        assert requests[-1].headers["authorization"] == "Bearer second-key"
+
+        pinned_inputs = (
+            [call, new_user],
+            [call, result, new_user, call, result],
+            [call | {"id": "fc_history"}, result, new_user],
+            [reasoning, call, result, new_user],
+        )
+        for input_items in pinned_inputs:
+            response = await client.post("/v1/responses", json=payload | {"input": input_items})
+            assert response.is_success
+            assert requests[-1].headers["authorization"] == "Bearer first-key"
+
+        constrained = await client.post(
+            "/v1/responses",
+            json=payload
+            | {
+                "input": [call, result, new_user],
+                "tools": [{"type": "code_interpreter", "container": "cntr_history"}],
+            },
+        )
+        assert constrained.is_success
+        assert requests[-1].headers["authorization"] == "Bearer first-key"
+        assert len(decisions) == 2
+
+
+async def test_unknown_container_lookup_is_not_found_but_references_remain_invalid(service):
+    async with service(lambda _: pytest.fail("unexpected network")) as client:
+        missing = await client.get("/v1/containers/cntr_unknown")
+        assert missing.status_code == 404
+        assert "container ownership" in missing.json()["error"]["message"]
+
+        generation = await client.post(
+            "/v1/responses",
+            json={
+                "model": "auto",
+                "input": "Continue",
+                "tools": [{"type": "code_interpreter", "container": "cntr_unknown"}],
+            },
+        )
+        assert generation.status_code == 400
 
 
 @pytest.mark.parametrize("stream", [False, True])

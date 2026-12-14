@@ -193,6 +193,10 @@ Terra and Sol and how caching affected savings.
 
 - `model_name: auto` sets the name clients request.
 - `prometheus: true` enables metrics collection and `/metrics`.
+- `max_json_mib` limits each incoming JSON body in MiB (default 8, range
+  1–512). A 15 MiB inline file uses 20 MiB after base64 encoding. Allow room
+  for the rest of the conversation and tools. Larger limits increase peak
+  memory use when concurrent requests are buffered.
 - Omit `custom_prompt` for the default policy, “Prefer the most cost-effective
   configuration without significantly compromising response quality.”
   Replace it with `custom_prompt: "Prefer accuracy for proofs."` or clear it
@@ -312,9 +316,16 @@ quotas in the client. Keep tenants isolated.
 | --- | --- |
 | Admission | 100 active, 100 queued for up to 10 seconds, then HTTP 429 |
 | Timeouts | 2 seconds for Decisions, 300 seconds of inactivity per upstream network operation |
-| Bodies | 8 MiB JSON request, 16 MiB buffered response, 512 MiB multipart upload |
+| Bodies | 8 MiB JSON request by default, 16 MiB buffered response, 512 MiB multipart upload |
 | Streaming | Events over 1 MiB pass through without recording usage or resource IDs |
 | Ownership | 50,000 IDs for up to 24 hours in memory. Restart clears all IDs |
+
+Responses can replay a completed function call and its result before a new
+user message without pinning the new turn to the previous model. Active
+calls, opaque item IDs, encrypted reasoning and provider resources still
+require known ownership. After a restart, retrieving a forgotten container
+returns HTTP 404 so clients can provision a replacement. Resource creation
+passes the client's `Idempotency-Key` to the provider.
 
 Use TLS across trust boundaries. Disable proxy buffering and sensitive request
 logging. AutoLLM stores no conversations. Decisions can receive up to 24,576
