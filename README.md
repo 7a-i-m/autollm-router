@@ -150,7 +150,8 @@ network. Even local generation can send task text to OpenAI for selection.
    descriptions and your routing policy, then returns one eligible name.
    Confidence is diagnostic only.
 3. **Generate.** AutoLLM applies the chosen candidate's model, effort and tier
-   and sends the rest of the request unchanged to its provider.
+   and forwards the request to its provider. With [cost estimates](#response-cost-estimates)
+   enabled, the router also reserves `metadata.cost_usd` for Responses.
 
 If task text is missing, Decisions times out or the choice is invalid, AutoLLM
 uses the first eligible entry in `fallback`. An explicit refusal stops the
@@ -193,6 +194,8 @@ Terra and Sol and how caching affected savings.
 
 - `model_name: auto` sets the name clients request.
 - `prometheus: true` enables metrics collection and `/metrics`.
+- `response_costs: true` adds [USD estimates](#response-cost-estimates) to
+  Responses replies. The default is `false`.
 - `max_json_mib` limits each incoming JSON body in MiB (default 8, range
   1–512). A 15 MiB inline file uses 20 MiB after base64 encoding. Allow room
   for the rest of the conversation and tools. Larger limits increase peak
@@ -201,6 +204,38 @@ Terra and Sol and how caching affected savings.
   configuration without significantly compromising response quality.”
   Replace it with `custom_prompt: "Prefer accuracy for proofs."` or clear it
   with `custom_prompt: ""`.
+
+### Response cost estimates
+
+Set `response_costs: true` at the top level of `autollm.yaml` and restart.
+For `POST /v1/responses`, read `metadata.cost_usd` on a JSON reply or
+`response.metadata.cost_usd` on a terminal stream event (`response.completed`,
+`response.incomplete` or `response.failed`). The value is a decimal string in
+USD. For example, a single Luna generation with 23 uncached input tokens and
+7 output tokens returns `"0.0000058"` at the bundled standard rates.
+
+AutoLLM removes a client-supplied price before forwarding and preserves the
+provider's token counts and other metadata. The estimate includes the selection
+call and any generation attempts with reported usage. If any attempt lacks
+usable token counts or a required rate, or uses a nonstandard service tier,
+the field is absent. The same applies to discounted background completion
+windows and priced tools with missing IDs. Treat an absent estimate as unknown.
+The router skips provisional results and later polls. Stream events over
+1 MiB pass through unchanged. Chat Completions, resource retrieval, logs
+and metrics keep their existing formats.
+
+To change rates, [load a custom catalog](#load-a-different-configuration-or-catalog).
+The [bundled catalog](src/autollm_router/model_catalog.yaml) matches each
+attempt by provider URL and model ID. Under a model, `generation` and
+`decision` list USD per million tokens. Cache reads, 30-minute writes and
+12-hour writes use separate rates. Above `long_context_threshold` input
+tokens, the `long_*` rates apply to the whole call. Use zero for a free
+category. Existing catalogs without rates still work.
+
+Under each destination, `tool_prices` lists USD per completed tool call by
+output item type. Each type and ID pair counts once. The bundled rates cover
+web and file searches. Estimates exclude other fees such as container time,
+storage and regional premiums. Check the provider's invoice for actual charges.
 
 ### When a model is missing from the catalog
 
@@ -217,7 +252,7 @@ qualifies, AutoLLM returns HTTP 400 before contacting a provider.
 
 ### Add a local model
 
-To enable verified features, copy the bundled catalog (dated 2026-12-13)
+To enable verified features, copy the bundled catalog (dated 2026-12-14)
 and add the matching URL and model ID under `destinations`.
 
 ```yaml
@@ -230,8 +265,8 @@ and add the matching URL and model ID under `destinations`.
         max_output: 4096
 ```
 
-If upgrading a custom catalog, remove `container_prices` from destinations and
-`generation`, `decision` and `unsupported_tiers` from models.
+If upgrading an older custom catalog, remove `container_prices` from destinations
+and `unsupported_tiers` from models.
 
 Verify [capabilities](https://developers.openai.com/api/docs/models) before deployment.
 Context checks budget one token per UTF-8 byte of visible text and tool schemas,
@@ -338,9 +373,8 @@ Check your provider's billing dashboard for charges.
 
 ## Development
 
-The original spec records an earlier design. The current router works with
-any compatible client, requires candidate descriptions and reports token
-usage without computing prices.
+The original spec records an earlier design. See [the architecture notes](docs/architecture.md)
+for the current routing and relay behavior.
 
 ```sh
 uv run pre-commit install

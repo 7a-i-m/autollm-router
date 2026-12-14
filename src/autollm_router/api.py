@@ -125,7 +125,9 @@ class Service:
                     request, self.provider, self.catalog, self.affinity, trace
                 )
             try:
-                await relay(request, response, self.provider, self.affinity, trace, send)
+                await relay(
+                    request, response, self.provider, self.affinity, trace, send, self.catalog
+                )
             finally:
                 await response.aclose()
         finally:

@@ -4,16 +4,17 @@
 """Check candidate compatibility with each request.
 
 Only the administrator's configuration supplies candidates. The catalog
-describes what each destination can serve.
+describes what each destination can serve and its optional prices.
 """
 
 from __future__ import annotations
 
 import json
 from datetime import date
+from decimal import Decimal
 from itertools import chain
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, PositiveInt, field_validator, model_validator
 
@@ -22,8 +23,45 @@ from .config import Config, Name, Settings, normalize_url, read_settings
 type Endpoint = Literal["chat/completions", "responses"]
 
 
+# YAML numbers are ints or floats. Convert them to finite decimal rates at startup.
+Price = Annotated[Decimal, Field(ge=0, strict=False, max_digits=28)]
+MILLION = Decimal(1_000_000)
+
+
+class Prices(Settings):
+    """Describe standard and optional long-context USD rates per million tokens."""
+
+    input: Price
+    output: Price
+    cached_input: Price | None = None
+    cache_write: Price | None = None
+    cache_write_12h: Price | None = None
+    long_context_threshold: PositiveInt | None = None
+    long_input: Price | None = None
+    long_output: Price | None = None
+    long_cached_input: Price | None = None
+    long_cache_write: Price | None = None
+    long_cache_write_12h: Price | None = None
+
+    def cost(self, tokens: dict[str, int]) -> Decimal | None:
+        """Price disjoint token counts, or return None when any used rate is unknown."""
+        if any(type(count) is not int or count < 0 for count in tokens.values()):
+            return None
+        total_input = sum(count for kind, count in tokens.items() if kind != "output")
+        long = self.long_context_threshold is not None and total_input > self.long_context_threshold
+        total = Decimal(0)
+        for kind, count in tokens.items():
+            if count == 0:
+                continue
+            rate = getattr(self, f"long_{kind}" if long else kind, None)
+            if not isinstance(rate, Decimal):
+                return None
+            total += rate * count
+        return total / MILLION
+
+
 class Capabilities(Settings):
-    """Describe one model's supported requests and token limits at one destination."""
+    """Describe one model's supported requests, limits and rates at one destination."""
 
     endpoints: list[Endpoint] = Field(min_length=1)
     features: list[Name] = Field(default_factory=list)
@@ -35,6 +73,8 @@ class Capabilities(Settings):
     context: PositiveInt | None = None
     max_input: PositiveInt | None = None
     max_output: PositiveInt | None = None
+    generation: Prices | None = None
+    decision: Prices | None = None
 
     @model_validator(mode="after")
     def validate_limits(self) -> Capabilities:
@@ -46,10 +86,11 @@ class Capabilities(Settings):
 
 
 class Destination(Settings):
-    """Group models and supported resource operations at one API base URL."""
+    """Group models, resource operations and fixed tool prices at one API base URL."""
 
     operations: list[Literal["files", "containers", "responses"]] = Field(default_factory=list)
     models: dict[Name, Capabilities]
+    tool_prices: dict[Name, Price] = Field(default_factory=dict)
 
 
 class Catalog(Settings):
@@ -76,6 +117,22 @@ class Catalog(Settings):
         """Require an explicit declaration before forwarding a resource operation."""
         destination = self.destinations.get(base_url)
         return destination is not None and operation in destination.operations
+
+    def prices(self, base_url: str, model: str, phase: str) -> Prices | None:
+        """Return the model's configured decision or generation rates."""
+        metadata = self.lookup(base_url, model)
+        if metadata is None:
+            return None
+        if phase == "decision":
+            return metadata.decision
+        if phase == "generation":
+            return metadata.generation
+        return None
+
+    def tool_prices(self, base_url: str) -> dict[str, Decimal]:
+        """Return fixed per-call tool prices for one exact destination."""
+        destination = self.destinations.get(base_url)
+        return destination.tool_prices if destination else {}
 
     def exclusions(self, config: Config, endpoint: str, payload: dict) -> dict[str, str]:
         """Map each incompatible candidate name to its first technical exclusion reason.

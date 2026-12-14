@@ -4,6 +4,7 @@
 # Copy to autollm.yaml and restart the router after edits.
 # Set two distinct keys in .env: AUTOLLM_API_KEY for clients and OPENAI_API_KEY for OpenAI.
 model_name: auto  # The only model name clients can request.
+# response_costs: true  # Estimate USD in Responses metadata using the model catalog.
 # max_json_mib: 32  # Default 8. Include base64 expansion for inline documents.
 prometheus: true  # Expose /metrics with AUTOLLM_API_KEY. Set false to disable collection.
 

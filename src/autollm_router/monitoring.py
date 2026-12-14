@@ -14,7 +14,7 @@ import logging
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 from uuid import uuid4
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
@@ -167,6 +167,17 @@ def _probability(value: object) -> float | None:
     return None
 
 
+class Attempt(TypedDict):
+    """Normalized usage of a single routing or generation call."""
+
+    phase: str
+    configuration: str | None
+    provider: str
+    model: str
+    tokens: dict[str, int] | None
+    reasoning_tokens: int | None
+
+
 @dataclass
 class Trace:
     """Collect timings, decisions and token usage until a client request ends.
@@ -193,8 +204,9 @@ class Trace:
     confidence: float | None = None
     probabilities: dict[str, float] = field(default_factory=dict)
     fallbacks: list[str] = field(default_factory=list)
-    usage: list[dict[str, object]] = field(default_factory=list)
+    usage: list[Attempt] = field(default_factory=list)
     reported_usage: object = None
+    nonstandard_pricing: bool = False
     response_id: str | None = None
     failed: bool = False
 
@@ -234,6 +246,8 @@ class Trace:
 
     def observe_usage(self, frame: dict) -> None:
         """Keep the latest cumulative report and the ID used to retrieve it."""
+        if frame.get("service_tier") not in (None, "default"):
+            self.nonstandard_pricing = True
         rid = frame.get("id")
         if self.response_id is None and isinstance(rid, str) and 0 < len(rid) <= 512:
             self.response_id = rid

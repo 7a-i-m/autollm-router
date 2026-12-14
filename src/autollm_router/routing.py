@@ -119,6 +119,19 @@ async def generate(
     A failure during streaming can never trigger another generation here.
     """
     config = provider.config
+    if endpoint == "responses" and config.response_costs:
+        options = payload.get("background_options")
+        if isinstance(options, dict) and options.get("completion_window") not in (None, "soonest"):
+            trace.nonstandard_pricing = True
+        # Reserve the price field before any attempt, including a possible retry.
+        metadata = payload.get("metadata")
+        if isinstance(metadata, dict) and "cost_usd" in metadata:
+            payload = dict(payload)
+            clean = {key: value for key, value in metadata.items() if key != "cost_usd"}
+            if clean:
+                payload["metadata"] = clean
+            else:
+                del payload["metadata"]
     name = trace.selected
     assert name is not None
     fallback = next((n for n in config.fallback if n in eligible and n != name), None)

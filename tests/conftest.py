@@ -55,10 +55,12 @@ def service(tmp_path, monkeypatch):
     }
 
     @asynccontextmanager
-    async def client(handler, **overrides) -> AsyncGenerator[httpx.AsyncClient]:
+    async def client(
+        handler, *, catalog_path=None, **overrides
+    ) -> AsyncGenerator[httpx.AsyncClient]:
         path = tmp_path / "config.yaml"
         path.write_text(yaml.safe_dump(spec | overrides, sort_keys=False))
-        catalog = load_catalog()
+        catalog = load_catalog(catalog_path)
         transport = (
             handler
             if isinstance(handler, httpx.AsyncBaseTransport)

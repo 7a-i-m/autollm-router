@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: 2026 AutoLLM Router contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 import yaml
 
-from autollm_router.catalog import _requirements, load_catalog
+from autollm_router.catalog import Prices, _requirements, load_catalog
 from autollm_router.config import DEFAULT_POLICY, Config, Provider, load_config
 from autollm_router.decision import prompt
 
@@ -38,6 +39,7 @@ def test_defaults_and_unknown_models(minimal, catalog):
     config = load_config(minimal, catalog)
     assert config.model_name == "auto"
     assert config.prometheus is True
+    assert config.response_costs is False
     assert config.custom_prompt == DEFAULT_POLICY
     assert config.providers["local"].base_url == "http://vllm:8000/v1"
     assert config.providers["local"].api_key_env is None
@@ -54,6 +56,7 @@ def test_defaults_and_unknown_models(minimal, catalog):
     [
         {"model_name": " "},
         {"prometheus": "true"},
+        {"response_costs": "true"},
         {"custom_prompt": None},
         {"custom_prompt": 1},
         {"openai_base_url": "https://example.org"},
@@ -240,11 +243,64 @@ def test_example_routing_instructions(filename, monkeypatch, catalog):
     assert instructions.endswith(config.custom_prompt)
 
 
-def test_catalog_contains_only_technical_metadata(catalog):
-    for destination in catalog.model_dump()["destinations"].values():
-        assert "container_prices" not in destination
-        for model in destination["models"].values():
-            assert "generation" not in model and "decision" not in model
+def test_catalog_contains_decimal_model_and_tool_prices(catalog):
+    url = "https://api.openai.com/v1"
+    assert catalog.tool_prices(url) == {
+        "web_search_call": Decimal("0.01"),
+        "file_search_call": Decimal("0.0025"),
+    }
+    models = catalog.destinations[url].models
+    assert all(model.generation is not None for model in models.values())
+    decision = catalog.prices(url, "gpt-6-luna", "decision")
+    assert decision is not None and decision.output == 0
+    assert catalog.prices(url, "gpt-6.1-terra", "decision") is None
+    generation = catalog.prices(url, "gpt-6.2-sol", "generation")
+    assert generation is not None and generation.output == Decimal("10")
+    assert models["gpt-6.2-astra"].generation == models["gpt-6.3-astra"].generation
+    assert catalog.prices("https://other.test/v1", "gpt-6-luna", "generation") is None
+    assert catalog.prices(url, "gpt-6-luna", "unknown") is None
+    assert catalog.tool_prices("https://other.test/v1") == {}
+
+
+def test_prices_use_exact_categories_and_long_context_boundary():
+    rates = Prices.model_validate(
+        {
+            "input": 1,
+            "output": 5,
+            "cached_input": 2.5,
+            "cache_write": 3,
+            "cache_write_12h": 4,
+            "long_context_threshold": 10,
+            "long_input": 10,
+            "long_output": 50,
+            "long_cached_input": 20,
+            "long_cache_write": 30,
+            "long_cache_write_12h": 40,
+        }
+    )
+    tokens = {
+        "input": 5,
+        "cached_input": 2,
+        "cache_write": 2,
+        "cache_write_12h": 1,
+        "output": 3,
+    }
+    assert rates.cost(tokens) == Decimal("0.000035")
+    assert rates.cost(tokens | {"input": 6}) == Decimal("0.00035")
+
+
+def test_prices_require_only_rates_for_categories_that_were_used():
+    rates = Prices.model_validate({"input": 1, "output": 0})
+    assert rates.cost({"input": 2, "cached_input": 0, "output": 3}) == Decimal("0.000002")
+    assert rates.cost({"input": 2, "cached_input": 1, "output": 0}) is None
+    assert rates.cost({"input": -1, "output": 0}) is None
+    assert rates.cost({"input": True, "output": 0}) is None
+
+
+@pytest.mark.parametrize("value", [True, -1, float("nan"), float("inf"), "bad", []])
+def test_prices_reject_invalid_decimal_values(value):
+    with pytest.raises(ValueError):
+        Prices.model_validate({"input": value, "output": 1})
 
 
 def test_packaged_catalog_and_example(monkeypatch, catalog, minimal):
@@ -281,11 +337,17 @@ destinations:
         features: [code_interpreter, web_search]
         code_interpreter_efforts: [high]
         context: 128
+        generation: {input: 0.25, output: 1}
+    tool_prices: {custom_tool_call: 0.75}
 """)
     catalog = load_catalog(path)
     config = load_config(minimal, catalog)
     assert not catalog.supports("https://api.openai.com/v1", "containers")
     assert catalog.lookup("http://vllm:8000/v1", "custom") is not None
+    prices = catalog.prices("http://vllm:8000/v1", "custom", "generation")
+    assert prices is not None
+    assert prices.cost({"input": 4, "output": 1}) == Decimal("0.000002")
+    assert catalog.tool_prices("http://vllm:8000/v1") == {"custom_tool_call": Decimal("0.75")}
     assert not catalog.exclusions(config, "chat/completions", {"web_search_options": {}})
     assert set(
         catalog.exclusions(config, "responses", {"tools": [{"type": "code_interpreter"}]})

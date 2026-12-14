@@ -4,12 +4,12 @@
 """Relay native provider responses while tracking resource ownership and usage.
 
 JSON responses fit in a bounded buffer. Downloads and server-sent events (SSE)
-flow chunk by chunk, with a separate parser observing copies of SSE data.
+flow chunk by chunk. Opt-in cost estimates require one bounded event at a time.
 """
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from time import monotonic
 
 import httpx
@@ -18,6 +18,8 @@ from starlette.responses import Response, StreamingResponse
 from starlette.types import Send
 
 from .affinity import Affinity
+from .catalog import Catalog
+from .costs import set_response_cost
 from .monitoring import Trace
 from .provider import Error, Provider, error_usage, read_limited
 from .resources import observe_resource
@@ -37,9 +39,17 @@ class Events:
         self.skip = False
         self.nonempty = False
         self.done = False
+        # Only the editing path needs the original bytes across chunk boundaries.
+        self.pending = bytearray()
 
     def feed(self, chunk: bytes) -> Iterator[dict]:
         """Yield complete JSON objects and carry partial SSE data into the next call."""
+        for _, event in self._frames(chunk):
+            if event is not None:
+                yield event
+
+    def _frames(self, chunk: bytes) -> Iterator[tuple[int, dict | None]]:
+        """Yield the end offset of every event, including comments and unparseable data."""
         start = 0
         for end in re.finditer(rb"[\r\n]", chunk):
             piece = chunk[start : end.start()]
@@ -53,6 +63,7 @@ class Events:
             self.append(piece)
             if not self.nonempty:
                 # A blank line ends the event. Only now is the payload ready to parse.
+                payload = None
                 if not self.skip and self.data == b"[DONE]\n":
                     self.done = True
                 elif self.data and not self.skip:
@@ -61,9 +72,10 @@ class Events:
                         if isinstance(event, dict):
                             if event.get("type") == "response.completed":
                                 self.done = True
-                            yield event
+                            payload = event
                     except (ValueError, RecursionError):
                         pass  # Malformed events are still relayed byte for byte.
+                yield start, payload
                 self.data.clear()
                 self.skip = False
             elif not self.skip and self.line.startswith(b"data:"):
@@ -75,6 +87,33 @@ class Events:
             self.after_cr = False
             self.append(chunk[start:])
 
+    def edit(self, chunk: bytes, update: Callable[[dict], bool]) -> bytes:
+        """Preserve SSE fields and framing while replacing only edited JSON payloads."""
+        output = bytearray()
+        start = 0
+        # Complete an already dispatched CRLF even when the next event is partial.
+        if self.after_cr and not self.pending and chunk.startswith(b"\n"):
+            output.extend(b"\n")
+            start = 1
+        for end, event in self._frames(chunk):
+            if self.after_cr and chunk.startswith(b"\n", end):
+                end += 1
+            self.pending.extend(chunk[start:end])
+            start = end
+            if event is not None and len(self.pending) <= self.limit and update(event):
+                output.extend(_replace_data(self.pending, event))
+            else:
+                output.extend(self.pending)
+            self.pending.clear()
+        self.pending.extend(chunk[start:])
+        # Stream oversized events through until the next blank line.
+        if len(self.pending) > self.limit:
+            self.skip = True
+        if self.skip:
+            output.extend(self.pending)
+            self.pending.clear()
+        return bytes(output)
+
     def append(self, piece: bytes) -> None:
         """Buffer part of a line, skipping the rest of the event if it exceeds the limit."""
         if piece:
@@ -84,6 +123,28 @@ class Events:
                 self.skip = True
             elif not self.skip:
                 self.line.extend(piece)
+
+
+def _replace_data(raw: bytearray, event: dict) -> bytes:
+    """Collapse multiline data into one field, retaining comments, IDs and event names."""
+    try:
+        encoded = json.dumps(
+            event, allow_nan=False, ensure_ascii=False, separators=(",", ":")
+        ).encode()
+    except (ValueError, RecursionError):
+        return bytes(raw)
+    # Keep the last data line's terminator. Otherwise a CR from the first
+    # line could merge with a final LF and erase the event boundary.
+    lines = raw.splitlines(keepends=True)
+    emitted = False
+    for line in reversed(lines):
+        if line.startswith(b"data:"):
+            if emitted:
+                line.clear()
+            else:
+                line[: len(line.rstrip(b"\r\n"))] = b"data: " + encoded
+                emitted = True
+    return b"".join(lines)
 
 
 def headers(response: httpx.Response) -> dict[str, str]:
@@ -138,6 +199,7 @@ async def relay(
     affinity: Affinity,
     trace: Trace,
     send: Send,
+    catalog: Catalog,
 ) -> None:
     """Send the upstream result in its native format and account for this attempt."""
     status = response.status_code
@@ -151,6 +213,10 @@ async def relay(
         if "text/event-stream" in outgoing.get("content-type", "").lower() and not binary
         else None
     )
+    price = trace.endpoint == "responses" and provider.config.response_costs
+    if price and response.is_success:
+        # An upstream validator cannot describe an edited representation.
+        outgoing.pop("etag", None)
     generation = trace.endpoint in ("chat/completions", "responses")
     stored_response = trace.endpoint == "response_resource" and request.method != "DELETE"
 
@@ -170,16 +236,34 @@ async def relay(
                     trace.failed = True
                 trace.observe_usage(frame)
 
+    def observe_event(event: dict) -> bool:
+        """Track the original event before editing a terminal Responses snapshot."""
+        if generation and trace.ttft is None and has_output(event):
+            trace.ttft = monotonic() - trace.started
+        observe(event)
+        if price and event.get("type") in (
+            "response.completed",
+            "response.incomplete",
+            "response.failed",
+        ):
+            frame = event.get("response")
+            if isinstance(frame, dict):
+                return set_response_cost(frame, trace, catalog)
+        return False
+
     async def chunks():
         """Observe each chunk before delivery so cited files are immediately usable."""
         async for chunk in response.aiter_bytes():
-            if events:
+            if events and price:
+                chunk = events.edit(chunk, observe_event)
+            elif events:
                 for event in events.feed(chunk):
-                    if generation and trace.ttft is None and has_output(event):
-                        trace.ttft = monotonic() - trace.started
-                    observe(event)
+                    observe_event(event)
             # Starlette awaits the client write before requesting the next chunk.
-            yield chunk
+            if chunk:
+                yield chunk
+        if events and events.pending:
+            yield bytes(events.pending)
         # Clean HTTP EOF can still truncate a model's answer. Record the error
         # without fabricating a final event or retrying the request.
         if events and (generation or stored_response) and not events.done:
@@ -203,4 +287,11 @@ async def relay(
             raise Error("Expected a JSON provider response", 502) from None
         if isinstance(parsed, dict):
             observe(parsed)
+            if price and set_response_cost(parsed, trace, catalog):
+                try:
+                    data = json.dumps(
+                        parsed, allow_nan=False, ensure_ascii=False, separators=(",", ":")
+                    ).encode()
+                except (ValueError, RecursionError):
+                    raise Error("Invalid provider response", 502) from None
     await Response(data, status, outgoing)(request.scope, request.receive, send)

@@ -222,3 +222,40 @@ async def test_download_preserves_raw_utf8_filename(service):
         result = await client.get("/v1/files/file_a/content")
         assert result.content == b"sample"
         assert (b"content-disposition", filename) in result.headers.raw
+
+
+@pytest.mark.parametrize("end", [b"\r", b"\n", b"\r\n"])
+def test_edit_preserves_framing_and_unmodified_events(end):
+    def edit(event):
+        if "n" not in event:
+            return False
+        event["n"] += 1
+        return True
+
+    prefix = end.join([b": keep-alive", b"", b"data: bad", b"", b'data: {"d":1}', b"", b""])
+    fields = end.join([b"event: test", b"id: 7", b""])
+    body = end.join([b'data: {"n":', b"data: 1}", b"", b""])
+    raw = prefix + fields + body + b"data: [DONE]" + end * 2
+    expected = raw.replace(body, b'data: {"n":2}' + end * 2)
+    for size in (1, 7, len(raw)):
+        parser = Events(limit=128)
+        result = b"".join(parser.edit(raw[i : i + size], edit) for i in range(0, len(raw), size))
+        assert result == expected
+        assert parser.done and not parser.pending
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_edit_sends_complete_crlf_before_the_next_event(split):
+    parser = Events()
+    raw = b'data: {"n":1}\r\n\r\n'
+    first, second = (raw[:-1], raw[-1:]) if split else (b"", raw)
+    output = parser.edit(first, lambda _: False)
+    output += parser.edit(second + b"data: ", lambda _: False)
+    assert output == raw
+    assert parser.pending == b"data: "
+
+
+def test_edit_preserves_blank_line_after_mixed_line_endings():
+    raw = b'data: {"n":\rdata: 1}\n\n'
+    edited = Events().edit(raw, lambda _: True)
+    assert list(Events().feed(edited)) == [{"n": 1}]
