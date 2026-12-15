@@ -4,9 +4,11 @@
 # The router matches each model under its normalized API base URL.
 # Context limits and long-context thresholds are in tokens. Decision and
 # generation rates are standard-tier USD per million tokens. Fixed tool rates
-# are USD per completed call. A missing price means the rate is unknown.
+# are USD per completed call. Image rates are standard-tier USD per million
+# text or image tokens. A missing price means the rate is unknown.
 # Use zero only for a known free category.
 # https://developers.openai.com/api/docs/pricing
+# https://developers.openai.com/api/docs/guides/image-generation#cost-and-latency
 # https://developers.openai.com/api/docs/guides/decisions#pricing-and-availability
 # https://developers.openai.com/api/docs/guides/deployment-checklist
 # https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra
@@ -16,12 +18,21 @@
 # https://developers.openai.com/api/docs/models/gpt-6.2-sol
 # https://developers.openai.com/api/docs/models/gpt-6.2-astra
 # https://developers.openai.com/api/docs/models/gpt-6.3-astra
-as_of: "2026-12-14"
+as_of: "2026-12-15"
 destinations:
   https://api.openai.com/v1:
     # Resource operations belong to the server and apply across its models.
     operations: [files, containers, responses]
     tool_prices: {web_search_call: 0.01, file_search_call: 0.0025}
+    image_prices:
+      gpt-image-2.6-flare: &image_rates
+        text_input: 5
+        cached_text_input: 1.25
+        image_input: 8
+        cached_image_input: 2
+        image_output: 30
+      gpt-image-2.6-sunburst: *image_rates
+      gpt-image-2.5-flare: *image_rates
     models:
       gpt-6-luna:
         endpoints: [chat/completions, responses]

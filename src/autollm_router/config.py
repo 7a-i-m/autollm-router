@@ -160,6 +160,10 @@ class Config(Settings):
     prometheus: bool = True
     response_costs: bool = False
     max_json_mib: int = Field(default=8, ge=1, le=512)
+    # Editing a terminal SSE event temporarily retains its original bytes. Keep
+    # the operator override bounded so concurrent streams cannot reserve an
+    # arbitrary amount of memory.
+    max_sse_event_mib: int = Field(default=1, ge=1, le=64)
 
     @model_validator(mode="after")
     def validate_references(self) -> Config:

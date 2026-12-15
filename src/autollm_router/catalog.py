@@ -60,6 +60,16 @@ class Prices(Settings):
         return total / MILLION
 
 
+class ImagePrices(Settings):
+    """Describe image-model USD rates per million text and image tokens."""
+
+    text_input: Price
+    cached_text_input: Price
+    image_input: Price
+    cached_image_input: Price
+    image_output: Price
+
+
 class Capabilities(Settings):
     """Describe one model's supported requests, limits and rates at one destination."""
 
@@ -91,6 +101,7 @@ class Destination(Settings):
     operations: list[Literal["files", "containers", "responses"]] = Field(default_factory=list)
     models: dict[Name, Capabilities]
     tool_prices: dict[Name, Price] = Field(default_factory=dict)
+    image_prices: dict[Name, ImagePrices] = Field(default_factory=dict)
 
 
 class Catalog(Settings):
@@ -133,6 +144,11 @@ class Catalog(Settings):
         """Return fixed per-call tool prices for one exact destination."""
         destination = self.destinations.get(base_url)
         return destination.tool_prices if destination else {}
+
+    def image_prices(self, base_url: str, model: str) -> ImagePrices | None:
+        """Return one image model's token rates at an exact destination."""
+        destination = self.destinations.get(base_url)
+        return destination.image_prices.get(model) if destination else None
 
     def exclusions(self, config: Config, endpoint: str, payload: dict) -> dict[str, str]:
         """Map each incompatible candidate name to its first technical exclusion reason.

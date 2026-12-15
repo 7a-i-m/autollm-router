@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from autollm_router.catalog import Prices, _requirements, load_catalog
+from autollm_router.catalog import ImagePrices, Prices, _requirements, load_catalog
 from autollm_router.config import DEFAULT_POLICY, Config, Provider, load_config
 from autollm_router.decision import prompt
 
@@ -40,6 +40,7 @@ def test_defaults_and_unknown_models(minimal, catalog):
     assert config.model_name == "auto"
     assert config.prometheus is True
     assert config.response_costs is False
+    assert config.max_sse_event_mib == 1
     assert config.custom_prompt == DEFAULT_POLICY
     assert config.providers["local"].base_url == "http://vllm:8000/v1"
     assert config.providers["local"].api_key_env is None
@@ -57,6 +58,12 @@ def test_defaults_and_unknown_models(minimal, catalog):
         {"model_name": " "},
         {"prometheus": "true"},
         {"response_costs": "true"},
+        {"max_sse_event_mib": 0},
+        {"max_sse_event_mib": 65},
+        {"max_sse_event_mib": "32"},
+        {"max_sse_event_mib": 32.0},
+        {"max_sse_event_mib": True},
+        {"max_sse_event_mib": None},
         {"custom_prompt": None},
         {"custom_prompt": 1},
         {"openai_base_url": "https://example.org"},
@@ -74,6 +81,13 @@ def test_invalid_settings(change, minimal, catalog):
     minimal.write_text(yaml.safe_dump(yaml.safe_load(MINIMAL) | change))
     with pytest.raises(ValueError):
         load_config(minimal, catalog)
+
+
+def test_configurable_sse_event_budget(minimal, catalog):
+    data = yaml.safe_load(MINIMAL)
+    data["max_sse_event_mib"] = 32
+    minimal.write_text(yaml.safe_dump(data))
+    assert load_config(minimal, catalog).max_sse_event_mib == 32
 
 
 @pytest.mark.parametrize(
@@ -260,6 +274,38 @@ def test_catalog_contains_decimal_model_and_tool_prices(catalog):
     assert catalog.prices("https://other.test/v1", "gpt-6-luna", "generation") is None
     assert catalog.prices(url, "gpt-6-luna", "unknown") is None
     assert catalog.tool_prices("https://other.test/v1") == {}
+
+
+def test_catalog_contains_decimal_image_prices(catalog):
+    url = "https://api.openai.com/v1"
+    expected = ImagePrices(
+        text_input=Decimal("5"),
+        cached_text_input=Decimal("1.25"),
+        image_input=Decimal("8"),
+        cached_image_input=Decimal("2"),
+        image_output=Decimal("30"),
+    )
+    for model in ("gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare"):
+        assert catalog.image_prices(url, model) == expected
+    assert catalog.image_prices(url, "unknown") is None
+    assert catalog.image_prices("https://other.test/v1", "gpt-image-2.6-flare") is None
+
+
+def test_image_prices_require_complete_nonnegative_rates():
+    values = {
+        "text_input": 5,
+        "cached_text_input": 1.25,
+        "image_input": 8,
+        "cached_image_input": 2,
+        "image_output": 30,
+    }
+    for field in values:
+        incomplete = values.copy()
+        incomplete.pop(field)
+        with pytest.raises(ValueError):
+            ImagePrices.model_validate(incomplete)
+        with pytest.raises(ValueError):
+            ImagePrices.model_validate(values | {field: -1})
 
 
 def test_prices_use_exact_categories_and_long_context_boundary():

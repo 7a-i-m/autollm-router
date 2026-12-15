@@ -24,12 +24,129 @@ class Fragmented(httpx.AsyncByteStream):
         self.closed = True
 
 
+class Chunks(httpx.AsyncByteStream):
+    def __init__(self, raw: bytes, size: int):
+        self.raw = raw
+        self.size = size
+
+    async def __aiter__(self):
+        for start in range(0, len(self.raw), self.size):
+            yield self.raw[start : start + self.size]
+
+
+def sized_event(size: int, end: bytes = b"\n") -> bytes:
+    """Build a valid SSE event whose total encoded length equals size."""
+    prefix = (
+        b"event: response.output_item.done\n"
+        b"id: safe-event-id\n"
+        b'data: {"type":"response.output_item.done","padding":"'
+    )
+    prefix = prefix.replace(b"\n", end)
+    suffix = b'"}' + 2 * end
+    assert size >= len(prefix) + len(suffix)
+    event = prefix + b"x" * (size - len(prefix) - len(suffix)) + suffix
+    assert len(event) == size
+    return event
+
+
 @pytest.mark.parametrize("end", [b"\r", b"\n", b"\r\n"])
 def test_events_resync_after_oversize_line(end):
     parser = Events(limit=32)
     assert list(parser.feed(b"data:" + b"x" * 50000)) == []
-    assert len(parser.line) + len(parser.data) <= 32
+    assert not parser.pending and parser.oversized_events == 1
     assert list(parser.feed(end * 2 + b'data: {"ok":true}' + end * 2)) == [{"ok": True}]
+
+
+@pytest.mark.parametrize("editing", [False, True])
+@pytest.mark.parametrize("fragment", [1, 17, 10_000])
+@pytest.mark.parametrize("extra", [0, 1])
+@pytest.mark.parametrize("end", [b"\r", b"\n", b"\r\n"])
+def test_fragmented_event_limit_is_inclusive_and_resynchronizes(editing, fragment, extra, end):
+    limit = 128
+    first = sized_event(limit + extra, end)
+    terminal = b'data: {"type":"response.completed"}\n\n'
+    raw = first + terminal
+    parser = Events(limit=limit)
+    seen = []
+    output = bytearray()
+
+    def observe(event):
+        seen.append(event["type"])
+        return False
+
+    for start in range(0, len(raw), fragment):
+        chunk = raw[start : start + fragment]
+        if editing:
+            output.extend(parser.edit(chunk, observe))
+        else:
+            seen.extend(event["type"] for event in parser.feed(chunk))
+
+    assert seen == (["response.output_item.done"] if extra == 0 else []) + ["response.completed"]
+    assert parser.oversized_events == extra
+    assert parser.done
+    if editing:
+        assert output == raw
+
+
+@pytest.mark.parametrize("editing", [False, True])
+@pytest.mark.parametrize("suffix", [b"\r\r", b"\r\n\r", b"\n\n", b"\n", b""])
+def test_final_cr_and_incomplete_events_at_eof(editing, suffix):
+    event = b'data: {"type":"response.completed"}' + suffix
+    parser = Events(limit=len(event))
+    observed = []
+
+    def observe(item):
+        observed.append(item["type"])
+        return False
+
+    if editing:
+        forwarded = parser.edit(event, observe)
+    else:
+        for item in parser.feed(event):
+            observe(item)
+        forwarded = event
+    assert forwarded + parser.finish(observe, editing=editing) == event
+    assert observed == (["response.completed"] if len(suffix) >= 2 else [])
+    assert parser.done == bool(observed)
+    assert not parser.pending
+
+
+@pytest.mark.parametrize("response_costs", [False, True])
+async def test_configured_event_limit_reports_once_without_leaking(service, caplog, response_costs):
+    caplog.set_level(logging.INFO, logger="autollm_router.monitoring")
+    secret = b"private-event-marker"
+    limit = 1 << 20
+    oversized = sized_event(limit + 1).replace(b"x" * len(secret), secret, 1)
+    terminal = b'data: {"type":"response.completed"}\n\n'
+    raw = oversized + terminal
+
+    def handle(request):
+        if request.url.path.endswith("/decisions"):
+            return choice()
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=Chunks(raw, 16 << 10),
+        )
+
+    async with service(
+        handle,
+        max_sse_event_mib=1,
+        response_costs=response_costs,
+    ) as client:
+        response = await client.post(
+            "/v1/responses", json={"model": "auto", "input": "x", "stream": True}
+        )
+
+    assert response.content == raw
+    records = [
+        json.loads(record.message)
+        for record in caplog.records
+        if record.name == "autollm_router.monitoring"
+    ]
+    assert records[0]["oversized_events"] == 1
+    assert records[0]["result"] == "ok"
+    assert secret.decode() not in caplog.text
 
 
 @pytest.mark.parametrize("endpoint", ["chat/completions", "responses"])

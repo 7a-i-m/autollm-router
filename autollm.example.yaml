@@ -6,6 +6,7 @@
 model_name: auto  # The only model name clients can request.
 # response_costs: true  # Estimate USD in Responses metadata using the model catalog.
 # max_json_mib: 32  # Default 8. Include base64 expansion for inline documents.
+# max_sse_event_mib: 32  # Default 1, maximum 64. Raise only for large provider events.
 prometheus: true  # Expose /metrics with AUTOLLM_API_KEY. Set false to disable collection.
 
 # This policy follows the fixed routing rules and eligible model descriptions.

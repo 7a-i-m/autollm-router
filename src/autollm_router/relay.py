@@ -24,105 +24,120 @@ from .monitoring import Trace
 from .provider import Error, Provider, error_usage, read_limited
 from .resources import observe_resource
 
+_LINE_END = re.compile(rb"\r\n?|\n")
+_DATA = re.compile(rb"(?:\A|[\r\n])data: ?([^\r\n]*)")
+
 
 class Events:
-    """Incremental SSE observer supporting CR, LF and CRLF split at any byte."""
+    """Observe complete SSE events and optionally edit the JSON before forwarding."""
 
     def __init__(self, limit: int = 1 << 20):
-        """Allocate one stream's parser state and cap the bytes kept for each event."""
         self.limit = limit
-        # A transport chunk can split a UTF-8 character, a line or a whole event.
-        # Keep the unfinished line separate from the event's completed data lines.
-        self.line = bytearray()
-        self.data = bytearray()
-        self.after_cr = False
-        self.skip = False
-        self.nonempty = False
-        self.done = False
-        # Only the editing path needs the original bytes across chunk boundaries.
+        # Keep only the original bytes while fragments arrive. The same buffer
+        # serves both JSON decoding and byte-exact forwarding of unedited events.
         self.pending = bytearray()
+        self.nonempty = False
+        self.after_cr = False
+        self.at_limit_cr = False
+        self.skip = False
+        self.done = False
+        self.oversized_events = 0
 
     def feed(self, chunk: bytes) -> Iterator[dict]:
-        """Yield complete JSON objects and carry partial SSE data into the next call."""
+        """Observe events only. The caller forwards the original chunk immediately."""
         for _, event in self._frames(chunk):
             if event is not None:
                 yield event
 
-    def _frames(self, chunk: bytes) -> Iterator[tuple[int, dict | None]]:
-        """Yield the end offset of every event, including comments and unparseable data."""
-        start = 0
-        for end in re.finditer(rb"[\r\n]", chunk):
-            piece = chunk[start : end.start()]
-            start = end.end()
-            # A CR already ended the line. Count the following LF as part of that
-            # same terminator even when the two bytes arrive in separate chunks.
-            skip_lf = not piece and self.after_cr and end.group() == b"\n"
-            self.after_cr = end.group() == b"\r"
-            if skip_lf:
-                continue
-            self.append(piece)
-            if not self.nonempty:
-                # A blank line ends the event. Only now is the payload ready to parse.
-                payload = None
-                if not self.skip and self.data == b"[DONE]\n":
-                    self.done = True
-                elif self.data and not self.skip:
-                    try:
-                        event = json.loads(self.data)
-                        if isinstance(event, dict):
-                            if event.get("type") == "response.completed":
-                                self.done = True
-                            payload = event
-                    except (ValueError, RecursionError):
-                        pass  # Malformed events are still relayed byte for byte.
-                yield start, payload
-                self.data.clear()
-                self.skip = False
-            elif not self.skip and self.line.startswith(b"data:"):
-                # SSE joins data fields with newlines and strips one optional space.
-                self.data.extend(self.line[5:].removeprefix(b" ") + b"\n")
-            self.line.clear()
-            self.nonempty = False
-        if start < len(chunk):
-            self.after_cr = False
-            self.append(chunk[start:])
-
     def edit(self, chunk: bytes, update: Callable[[dict], bool]) -> bytes:
-        """Preserve SSE fields and framing while replacing only edited JSON payloads."""
-        output = bytearray()
-        start = 0
-        # Complete an already dispatched CRLF even when the next event is partial.
-        if self.after_cr and not self.pending and chunk.startswith(b"\n"):
-            output.extend(b"\n")
-            start = 1
-        for end, event in self._frames(chunk):
-            if self.after_cr and chunk.startswith(b"\n", end):
-                end += 1
-            self.pending.extend(chunk[start:end])
-            start = end
-            if event is not None and len(self.pending) <= self.limit and update(event):
-                output.extend(_replace_data(self.pending, event))
+        """Emit completed events, preserving fields and framing around modified JSON."""
+        parts = []
+        for raw, event in self._frames(chunk):
+            if event is not None and update(event):
+                parts.append(_replace_data(raw, event))
             else:
-                output.extend(self.pending)
-            self.pending.clear()
-        self.pending.extend(chunk[start:])
-        # Stream oversized events through until the next blank line.
-        if len(self.pending) > self.limit:
-            self.skip = True
-        if self.skip:
-            output.extend(self.pending)
-            self.pending.clear()
-        return bytes(output)
+                parts.append(raw)
+        return b"".join(parts)
 
-    def append(self, piece: bytes) -> None:
-        """Buffer part of a line, skipping the rest of the event if it exceeds the limit."""
-        if piece:
-            # Even a discarded line with content must count as nonempty.
-            self.nonempty = True
-            if len(self.data) + len(self.line) + len(piece) > self.limit:
-                self.skip = True
-            elif not self.skip:
-                self.line.extend(piece)
+    def finish(self, update: Callable[[dict], bool], *, editing: bool) -> bytes:
+        """Resolve a trailing CR at EOF and pass through any unterminated data once."""
+        if editing:
+            result = self.edit(b"", update) if self.at_limit_cr else b""
+            if self.pending:
+                result += self.pending
+                self.pending.clear()
+            return result
+        if self.at_limit_cr:
+            for event in self.feed(b""):
+                update(event)
+        self.pending.clear()
+        return b""
+
+    def _decode(self, raw: bytearray) -> dict | None:
+        # SSE joins data fields with newlines and strips one optional space.
+        data = b"\n".join(match[1] for match in _DATA.finditer(raw))
+        if data == b"[DONE]":
+            self.done = True
+        elif data:
+            try:
+                event = json.loads(data)
+            except (ValueError, RecursionError):
+                return None
+            if isinstance(event, dict):
+                if event.get("type") == "response.completed":
+                    self.done = True
+                return event
+        return None
+
+    def _collect(self, piece: bytes, complete: bool) -> Iterator[tuple[bytearray, dict | None]]:
+        """After an overflow, drain the event unchanged until the next blank line."""
+        if not self.skip and len(self.pending) + len(piece) > self.limit:
+            self.oversized_events += 1
+            self.skip = True
+        self.pending.extend(piece)
+        if complete or self.skip:
+            raw, self.pending = self.pending, bytearray()
+            event = None if self.skip else self._decode(raw)
+            if complete:
+                self.skip = False
+            yield raw, event
+
+    def _frames(self, chunk: bytes) -> Iterator[tuple[bytearray, dict | None]]:
+        """Count wire bytes, including all fields and CR, LF or CRLF delimiters."""
+        start = pos = 0
+        # A split CRLF belongs to the preceding line. For an already dispatched
+        # event forward the LF immediately instead of prepending it to the next.
+        if self.after_cr:
+            pos = int(chunk.startswith(b"\n"))
+            if self.at_limit_cr:
+                yield from self._collect(chunk[:pos], True)
+                start = pos
+                self.at_limit_cr = False
+            elif pos and not self.pending and not self.skip:
+                yield bytearray(b"\n"), None
+                start = pos
+        self.after_cr = chunk.endswith(b"\r")
+        for end in _LINE_END.finditer(chunk, pos):
+            blank = not self.nonempty and pos == end.start()
+            pos = end.end()
+            self.nonempty = False
+            if not blank:
+                continue
+            # At exactly the limit an optional final LF determines whether
+            # to quote. Resolve that one ambiguous CR on the next chunk or EOF.
+            if (
+                self.after_cr
+                and pos == len(chunk)
+                and not self.skip
+                and len(self.pending) + pos - start == self.limit
+            ):
+                self.at_limit_cr = True
+                break
+            yield from self._collect(chunk[start:pos], True)
+            start = pos
+        if start < len(chunk):
+            self.nonempty = self.nonempty or pos < len(chunk)
+            yield from self._collect(chunk[start:], False)
 
 
 def _replace_data(raw: bytearray, event: dict) -> bytes:
@@ -209,7 +224,7 @@ async def relay(
     # A downloaded file can itself contain SSE or JSON. Treat its bytes as opaque.
     binary = request.scope["route"].path.endswith("/content")
     events = (
-        Events()
+        Events(provider.config.max_sse_event_mib << 20)
         if "text/event-stream" in outgoing.get("content-type", "").lower() and not binary
         else None
     )
@@ -259,11 +274,14 @@ async def relay(
             elif events:
                 for event in events.feed(chunk):
                     observe_event(event)
+            if events:
+                # Trace logs only the count. Never expose the skipped event contents.
+                trace.oversized_events = events.oversized_events
             # Starlette awaits the client write before requesting the next chunk.
             if chunk:
                 yield chunk
-        if events and events.pending:
-            yield bytes(events.pending)
+        if events and (tail := events.finish(observe_event, editing=price)):
+            yield tail
         # Clean HTTP EOF can still truncate a model's answer. Record the error
         # without fabricating a final event or retrying the request.
         if events and (generation or stored_response) and not events.done:

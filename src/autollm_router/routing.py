@@ -120,6 +120,16 @@ async def generate(
     """
     config = provider.config
     if endpoint == "responses" and config.response_costs:
+        # The provider reports a single image usage aggregate. Only a single
+        # explicit model gives us an unambiguous price after releasing the body.
+        images = [
+            tool
+            for tool in payload.get("tools") or ()
+            if isinstance(tool, dict) and tool.get("type") == "image_generation"
+        ]
+        if len(images) == 1 and isinstance(image_model := images[0].get("model"), str):
+            trace.image_model = image_model
+            trace.svg_output = images[0].get("output_format") == "svg"
         options = payload.get("background_options")
         if isinstance(options, dict) and options.get("completion_window") not in (None, "soonest"):
             trace.nonstandard_pricing = True

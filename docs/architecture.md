@@ -16,6 +16,11 @@
   [cost calculator](../src/autollm_router/costs.py) combines earlier attempts
   from the request trace with the terminal generation report. The relay uses
   the same SSE parser for observation and editing and buffers at most one
-  event for editing. Usage accounting still runs once after delivery.
+  event for editing, bounded by `max_sse_event_mib`. It resumes at the next
+  event boundary after an overflow. The terminal `tool_usage.image_gen`
+  aggregate is priced once against the image model selected in the request.
+  The trace retains the model name and whether the stream included an image
+  call, so it can release the request body before streaming. Usage accounting
+  still runs once after delivery.
 - **Restrict resource access.** Only [listed operations](../src/autollm_router/resources.py)
   reach providers. This prevents arbitrary forwarding and account-wide listings.

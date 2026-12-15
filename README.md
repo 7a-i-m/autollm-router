@@ -200,6 +200,12 @@ Terra and Sol and how caching affected savings.
   1–512). A 15 MiB inline file uses 20 MiB after base64 encoding. Allow room
   for the rest of the conversation and tools. Larger limits increase peak
   memory use when concurrent requests are buffered.
+- `max_sse_event_mib` limits analysis of each incoming server-sent event
+  (default 1 MiB, range 1–64). For image generation, set `max_sse_event_mib: 32` at the
+  top level of `autollm.yaml`. A final response can repeat an entire base64
+  image alongside usage. Size this limit for the largest individual event
+  and allow memory for concurrent streams, decoding and re-encoding.
+  `max_json_mib` and the 16 MiB non-streaming response limit are independent.
 - Omit `custom_prompt` for the default policy, “Prefer the most cost-effective
   configuration without significantly compromising response quality.”
   Replace it with `custom_prompt: "Prefer accuracy for proofs."` or clear it
@@ -220,9 +226,9 @@ call and any generation attempts with reported usage. If any attempt lacks
 usable token counts or a required rate, or uses a nonstandard service tier,
 the field is absent. The same applies to discounted background completion
 windows and priced tools with missing IDs. Treat an absent estimate as unknown.
-The router skips provisional results and later polls. Stream events over
-1 MiB pass through unchanged. Chat Completions, resource retrieval, logs
-and metrics keep their existing formats.
+The router skips provisional results and later polls. An event above
+`max_sse_event_mib` passes through unchanged. A skipped terminal event
+cannot receive a quote. Check the request log for `oversized_events`.
 
 To change rates, [load a custom catalog](#load-a-different-configuration-or-catalog).
 The [bundled catalog](src/autollm_router/model_catalog.yaml) matches each
@@ -236,6 +242,25 @@ Under each destination, `tool_prices` lists USD per completed tool call by
 output item type. Each type and ID pair counts once. The bundled rates cover
 web and file searches. Estimates exclude other fees such as container time,
 storage and regional premiums. Check the provider's invoice for actual charges.
+
+For image generation, specify the model on the native `image_generation`
+tool. The router looks it up under the provider's `image_prices` and prices
+`tool_usage.image_gen` once per response, even when multiple calls or copies
+of the image appear in the output. The aggregate is separate from the main
+model's `usage`. For example, 114 uncached text input tokens and 5,488 image
+output tokens on `gpt-image-2.6-flare` add USD 0.16521 at the bundled rates.
+An explicit fixed `tool_prices.image_generation_call` replaces token pricing
+for that destination.
+
+Image rates are USD per million tokens for text and image inputs, their
+cached subsets and image output. When the provider omits cache counts the
+estimate uses full input rates and the log records
+`image_usage_issue: cache_unknown`. A positive cache total with an ambiguous
+split, missing usage for a generated image, SVG authoring or an unknown
+model rate prevents a token-based image quote. An estimate with missing
+cache counts can exceed the actual charge. Aggregates can omit calls with
+incomplete usage. When the log records `multiple_image_calls`, compare
+the estimate with the provider's billing records.
 
 ### When a model is missing from the catalog
 
@@ -352,7 +377,7 @@ quotas in the client. Keep tenants isolated.
 | Admission | 100 active, 100 queued for up to 10 seconds, then HTTP 429 |
 | Timeouts | 2 seconds for Decisions, 300 seconds of inactivity per upstream network operation |
 | Bodies | 8 MiB JSON request by default, 16 MiB buffered response, 512 MiB multipart upload |
-| Streaming | Events over 1 MiB pass through without recording usage or resource IDs |
+| Streaming | Events over `max_sse_event_mib` (default 1 MiB) pass through without recording usage or resource IDs |
 | Ownership | 50,000 IDs for up to 24 hours in memory. Restart clears all IDs |
 
 Responses can replay a completed function call and its result before a new

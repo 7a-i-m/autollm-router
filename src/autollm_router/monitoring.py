@@ -14,7 +14,7 @@ import logging
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from time import monotonic
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, TypedDict, TypeGuard
 from uuid import uuid4
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
@@ -112,7 +112,7 @@ class Monitor:
             self.metrics.waiting.inc(delta)
 
 
-def _count(value: object) -> bool:
+def _count(value: object) -> TypeGuard[int]:
     """Check the token count range and reject booleans, which Python treats as integers."""
     return type(value) is int and 0 <= value < 2**63
 
@@ -207,6 +207,12 @@ class Trace:
     usage: list[Attempt] = field(default_factory=list)
     reported_usage: object = None
     nonstandard_pricing: bool = False
+    image_model: str | None = None
+    image_call_seen: bool = False
+    svg_output: bool = False
+    multiple_image_calls: bool = False
+    image_usage_issue: str | None = None
+    oversized_events: int = 0
     response_id: str | None = None
     failed: bool = False
 
@@ -246,6 +252,15 @@ class Trace:
 
     def observe_usage(self, frame: dict) -> None:
         """Keep the latest cumulative report and the ID used to retrieve it."""
+        # A terminal snapshot can omit an image item already seen in the stream.
+        # Retain only the fact that we need the aggregate, never the image bytes.
+        item = frame.get("item")
+        if isinstance(item, dict) and item.get("type") == "image_generation_call":
+            self.image_call_seen = True
+            if item.get("svg_usage") is not None or item.get("output_format") == "svg":
+                self.svg_output = True
+        if frame.get("type") == "response.image_generation_call.completed":
+            self.image_call_seen = True
         if frame.get("service_tier") not in (None, "default"):
             self.nonstandard_pricing = True
         rid = frame.get("id")
@@ -355,6 +370,13 @@ class Trace:
                     metrics.latencies[name].labels(self.endpoint).observe(seconds)
         # Keep the request ID in logs only. A metric label per request would
         # create unbounded time series. Only serialize the fields listed here.
+        diagnostics = {}
+        if self.oversized_events:
+            diagnostics["oversized_events"] = self.oversized_events
+        if self.image_usage_issue:
+            diagnostics["image_usage_issue"] = self.image_usage_issue
+        if self.multiple_image_calls:
+            diagnostics["multiple_image_calls"] = True
         logger.info(
             json.dumps(
                 {
@@ -376,6 +398,7 @@ class Trace:
                     "fallbacks": self.fallbacks,
                     "prompt_hash": self.prompt_hash,
                     "usage": self.usage,
+                    **diagnostics,
                     "seconds": {
                         **timings,
                         "filtering": self.filtering,
