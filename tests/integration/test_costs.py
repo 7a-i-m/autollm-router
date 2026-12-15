@@ -243,6 +243,56 @@ async def test_fragmented_stream_resyncs_after_oversize_event(service):
     assert "content-length" not in response.headers
 
 
+@pytest.mark.parametrize(
+    ("provisional_tier", "terminal_tier", "expected"),
+    [
+        pytest.param("auto", "default", "0.000007", id="auto-resolved-default"),
+        pytest.param("priority", "default", None, id="provisional-priority"),
+        pytest.param("auto", "priority", None, id="actual-priority"),
+        pytest.param("auto", "auto", None, id="ambiguous-final-auto"),
+        pytest.param("auto", None, None, id="ambiguous-final-null"),
+        pytest.param("auto", ..., None, id="ambiguous-final-missing"),
+    ],
+)
+async def test_stream_prices_only_a_terminally_resolved_standard_tier(
+    service, provisional_tier, terminal_tier, expected
+):
+    provisional = completed(status="in_progress", usage=None, service_tier=provisional_tier)
+    terminal_fields = {} if terminal_tier is ... else {"service_tier": terminal_tier}
+    events = [
+        {"type": "response.created", "response": provisional},
+        {"type": "response.in_progress", "response": provisional},
+        {
+            "type": "response.completed",
+            "response": completed(
+                metadata={"cost_usd": "forged", "provider_tag": "kept"},
+                **terminal_fields,
+            ),
+        },
+    ]
+    stream = b"".join(
+        b"data: " + json.dumps(event, separators=(",", ":")).encode() + b"\n\n" for event in events
+    )
+
+    def handle(request):
+        if request.url.path.endswith("/decisions"):
+            return choice()
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=Chunks([stream]),
+        )
+
+    async with service(handle, **CONFIG) as client:
+        response = await client.post("/v1/responses", json={**REQUEST, "stream": True})
+
+    terminal = json.loads(response.content.split(b"data: ")[-1])["response"]
+    assert terminal["metadata"] == {
+        "provider_tag": "kept",
+        **({"cost_usd": expected} if expected is not None else {}),
+    }
+
+
 async def test_custom_catalog_sets_generation_and_tool_prices(service, tmp_path):
     path = tmp_path / "catalog.yaml"
     path.write_text("""

@@ -137,6 +137,7 @@ def _estimate(frame: dict, trace: Trace, catalog: Catalog) -> Decimal | None:
         model is None
         or model.service_tier not in (None, "default")
         or trace.nonstandard_pricing
+        or trace.unresolved_auto_tier
         or frame.get("status") in ("queued", "in_progress")
     ):
         return None
