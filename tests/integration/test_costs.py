@@ -254,14 +254,21 @@ async def test_fragmented_stream_resyncs_after_oversize_event(service):
         pytest.param("auto", ..., None, id="ambiguous-final-missing"),
     ],
 )
+@pytest.mark.parametrize("status", ["in_progress", "queued", None])
 async def test_stream_prices_only_a_terminally_resolved_standard_tier(
-    service, provisional_tier, terminal_tier, expected
+    service, provisional_tier, terminal_tier, expected, status
 ):
-    provisional = completed(status="in_progress", usage=None, service_tier=provisional_tier)
+    provisional = {"id": "resp_cost", "service_tier": provisional_tier}
+    if status is not None:
+        provisional["status"] = status
     terminal_fields = {} if terminal_tier is ... else {"service_tier": terminal_tier}
     events = [
         {"type": "response.created", "response": provisional},
-        {"type": "response.in_progress", "response": provisional},
+        # An intermediate default without a status cannot confirm the final tier.
+        {
+            "type": "response.in_progress",
+            "response": {"id": "resp_cost", "service_tier": "default"},
+        },
         {
             "type": "response.completed",
             "response": completed(
@@ -291,6 +298,21 @@ async def test_stream_prices_only_a_terminally_resolved_standard_tier(
         "provider_tag": "kept",
         **({"cost_usd": expected} if expected is not None else {}),
     }
+
+
+@pytest.mark.parametrize("tier", ["default", "auto", "priority", None])
+async def test_configured_auto_requires_confirmation_from_the_provider(service, tier):
+    models = {**MODELS, "one": {**MODELS["one"], "service_tier": "auto"}}
+
+    def handle(request):
+        if request.url.path.endswith("/decisions"):
+            return choice()
+        assert json.loads(request.content)["service_tier"] == "auto"
+        return httpx.Response(200, json=completed(service_tier=tier, metadata={"cost_usd": "999"}))
+
+    async with service(handle, **(CONFIG | {"models": models})) as client:
+        response = await client.post("/v1/responses", json=REQUEST)
+    assert response.json()["metadata"] == ({"cost_usd": "0.000007"} if tier == "default" else {})
 
 
 async def test_custom_catalog_sets_generation_and_tool_prices(service, tmp_path):

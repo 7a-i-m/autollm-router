@@ -290,6 +290,7 @@ async def test_unused_image_tool_keeps_the_normal_text_quote(service, with_zero_
 async def test_large_image_terminal_frame_is_priced_in_json_and_32_mib_sse(service, stream):
     result = "A" * ((1 << 20) + 4096)
     frame = completed(
+        service_tier="default",
         output=[image_call("ig_large", result=result)],
         tool_usage={
             "image_gen": image_usage(
@@ -319,11 +320,16 @@ async def test_large_image_terminal_frame_is_priced_in_json_and_32_mib_sse(servi
         assert payload.get("stream", False) is stream
         if not stream:
             return httpx.Response(200, json=frame)
+        pending = completed(status="in_progress", usage=None, service_tier="auto")
+        start = b"".join(
+            b"data: " + json.dumps({"type": kind, "response": pending}).encode() + b"\r\n\r\n"
+            for kind in ("response.created", "response.in_progress")
+        )
         cut = len(raw_event) // 3
         return httpx.Response(
             200,
             headers={"content-type": "text/event-stream"},
-            stream=Chunks([raw_event[:cut], raw_event[cut : cut * 2], raw_event[cut * 2 :]]),
+            stream=Chunks([start, raw_event[:cut], raw_event[cut : cut * 2], raw_event[cut * 2 :]]),
         )
 
     async with service(handle, **CONFIG, max_sse_event_mib=32) as client:
@@ -333,10 +339,18 @@ async def test_large_image_terminal_frame_is_priced_in_json_and_32_mib_sse(servi
         )
 
     if stream:
-        data = next(
-            line[5:].lstrip() for line in response.content.splitlines() if line.startswith(b"data:")
-        )
-        returned = json.loads(data)["response"]
+        events = [
+            json.loads(line[5:])
+            for line in response.content.splitlines()
+            if line.startswith(b"data:")
+        ]
+        assert [event["type"] for event in events] == [
+            "response.created",
+            "response.in_progress",
+            "response.completed",
+        ]
+        assert all("metadata" not in event["response"] for event in events[:-1])
+        returned = events[-1]["response"]
     else:
         returned = response.json()
     assert returned["output"][0]["result"] == result

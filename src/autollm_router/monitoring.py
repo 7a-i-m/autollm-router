@@ -207,7 +207,7 @@ class Trace:
     usage: list[Attempt] = field(default_factory=list)
     reported_usage: object = None
     nonstandard_pricing: bool = False
-    unresolved_auto_tier: bool = False
+    auto_tier_seen: bool = False
     image_model: str | None = None
     image_call_seen: bool = False
     svg_output: bool = False
@@ -262,14 +262,13 @@ class Trace:
                 self.svg_output = True
         if frame.get("type") == "response.image_generation_call.completed":
             self.image_call_seen = True
-        status = frame.get("status")
         tier = frame.get("service_tier")
-        if tier == "auto" and status in ("queued", "in_progress"):
-            self.unresolved_auto_tier = True
+        if tier == "auto":
+            # Only the terminal snapshot can confirm the rate, even if an
+            # intermediate event reports "default" or omits its status.
+            self.auto_tier_seen = True
         elif tier not in (None, "default"):
             self.nonstandard_pricing = True
-        elif tier == "default" and status not in ("queued", "in_progress"):
-            self.unresolved_auto_tier = False
         rid = frame.get("id")
         if self.response_id is None and isinstance(rid, str) and 0 < len(rid) <= 512:
             self.response_id = rid

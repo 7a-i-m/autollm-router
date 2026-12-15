@@ -3,7 +3,7 @@
 
 [project]
 name = "autollm-router"
-version = "0.3.0"
+version = "0.3.1"
 description = "Route OpenAI-compatible requests to named model configurations"
 readme = "README.md"
 requires-python = ">=3.13"

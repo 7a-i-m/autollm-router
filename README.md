@@ -230,6 +230,12 @@ The router skips provisional results and later polls. An event above
 `max_sse_event_mib` passes through unchanged. A skipped terminal event
 cannot receive a quote. Check the request log for `oversized_events`.
 
+When a candidate requests `service_tier: auto` or a stream reports `auto`,
+AutoLLM waits for the final response to confirm `service_tier: default`
+before applying standard rates. A missing or unresolved final tier leaves
+the estimate absent. A nonstandard tier such as `priority` at any point
+also prevents a standard quote.
+
 To change rates, [load a custom catalog](#load-a-different-configuration-or-catalog).
 The [bundled catalog](src/autollm_router/model_catalog.yaml) matches each
 attempt by provider URL and model ID. Under a model, `generation` and

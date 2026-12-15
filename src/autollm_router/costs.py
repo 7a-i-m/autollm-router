@@ -135,11 +135,13 @@ def _estimate(frame: dict, trace: Trace, catalog: Catalog) -> Decimal | None:
     model = config.models.get(trace.selected or "")
     if (
         model is None
-        or model.service_tier not in (None, "default")
+        or model.service_tier not in (None, "default", "auto")
         or trace.nonstandard_pricing
-        or trace.unresolved_auto_tier
         or frame.get("status") in ("queued", "in_progress")
     ):
+        return None
+    needs_confirmation = trace.auto_tier_seen or model.service_tier == "auto"
+    if needs_confirmation and frame.get("service_tier") != "default":
         return None
     url = config.providers[model.provider].base_url
     rates = catalog.prices(url, model.model, "generation")
