@@ -28,7 +28,7 @@ if "{model_list}" not in TEMPLATE or "{custom_prompt}" not in TEMPLATE:
 
 # Approximate 8,192 tokens at three UTF-8 bytes each without running a tokenizer.
 BUDGET = 8192 * 3
-DECISION_TIMEOUT = 2.0
+DECISION_TIMEOUT = 5.0
 
 
 def prompt(config: Config, eligible: list[str]) -> str:

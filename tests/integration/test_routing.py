@@ -157,6 +157,7 @@ async def test_inaccessible_document_uses_fallback_without_decision(service, wit
 
 
 async def test_decision_timeout_cancels_inflight_call_and_uses_fallback(service, monkeypatch):
+    assert decision.DECISION_TIMEOUT == 5.0
     monkeypatch.setattr(decision, "DECISION_TIMEOUT", 0.02)
     cancelled = asyncio.Event()
 

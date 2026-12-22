@@ -381,7 +381,7 @@ quotas in the client. Keep tenants isolated.
 | Limit | Behavior |
 | --- | --- |
 | Admission | 100 active, 100 queued for up to 10 seconds, then HTTP 429 |
-| Timeouts | 2 seconds for Decisions, 300 seconds of inactivity per upstream network operation |
+| Timeouts | 5 seconds total for Decisions, 300 seconds of inactivity per upstream network operation |
 | Bodies | 8 MiB JSON request by default, 16 MiB buffered response, 512 MiB multipart upload |
 | Streaming | Events over `max_sse_event_mib` (default 1 MiB) pass through without recording usage or resource IDs |
 | Ownership | 50,000 IDs for up to 24 hours in memory. Restart clears all IDs |

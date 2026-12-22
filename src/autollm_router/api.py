@@ -228,7 +228,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         """Open the shared connection pools at startup and close both at shutdown."""
-        # Long-lived streams must not compete with the two-second routing deadline.
+        # Separate pools keep long-lived streams from delaying routing decisions.
         async with pool(transport, 80) as client, pool(transport, 20) as decisions:
             service.provider = Provider(config, client, decisions)
             yield
